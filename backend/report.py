@@ -16,7 +16,7 @@ _SEV_COLOR = {"critical": "#b11", "high": "#c33", "medium": "#b80",
 
 def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
                 attack_paths: list[dict] | None = None, persistence: dict | None = None,
-                techniques: list[dict] | None = None) -> str:
+                techniques: list[dict] | None = None, audit: dict | None = None) -> str:
     e = html.escape
     name = e(eng["name"])
     scope = ", ".join(e(s) for s in eng["scope"]) or "—"
@@ -195,5 +195,7 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
 {attack_html}
 <h2>Activity timeline</h2>
 {timeline_rows}
-<footer>Red-Team Console — authorised engagement evidence. Findings are leads; validate before reporting as confirmed.</footer>
+<footer>Red-Team Console — authorised engagement evidence. Findings are leads; validate before reporting as confirmed.
+{(f'<br>Timeline integrity: {"&#10003; VERIFIED" if audit.get("ok") else "&#10007; BROKEN at event " + str(audit.get("broken_at"))} · '
+  f'{audit.get("length", 0)} events · head {e((audit.get("head") or "")[:16])}') if audit else ""}</footer>
 </body></html>"""

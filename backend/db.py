@@ -6,6 +6,8 @@ here), so it's worth keeping explicit.
 """
 from __future__ import annotations
 
+import datetime
+import hashlib
 import json
 import sqlite3
 
@@ -43,7 +45,9 @@ CREATE TABLE IF NOT EXISTS events(
   engagement_id INTEGER NOT NULL REFERENCES engagements(id),
   kind TEXT NOT NULL,                          -- RUN | BLOCKED | INFO
   message TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  prev_hash TEXT,                              -- tamper-evident hash chain (per engagement)
+  hash TEXT
 );
 -- Validated credentials. By design there is NO password column: we record
 -- which user works where, never the secret itself.
@@ -204,10 +208,36 @@ def add_credential(conn, eid: int, c: dict, tool: str) -> None:
     )
 
 
+def _event_payload(eid: int, kind: str, message: str, created_at: str) -> str:
+    return json.dumps([eid, kind, message, created_at], separators=(",", ":"))
+
+
 def add_event(conn, eid: int, kind: str, message: str) -> None:
-    conn.execute("INSERT INTO events(engagement_id, kind, message) VALUES (?, ?, ?)",
-                 (eid, kind, message))
+    """Append a timeline event, chained: hash = sha256(prev_hash + canonical(row))."""
+    created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    prev = conn.execute("SELECT hash FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 1",
+                        (eid,)).fetchone()
+    prev_hash = (prev["hash"] if prev and prev["hash"] else "")
+    h = hashlib.sha256((prev_hash + _event_payload(eid, kind, message, created_at)).encode()).hexdigest()
+    conn.execute(
+        "INSERT INTO events(engagement_id, kind, message, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
+        (eid, kind, message, created_at, prev_hash, h))
     conn.commit()
+
+
+def verify_timeline(conn, eid: int) -> dict:
+    """Recompute the hash chain. Detects any inserted/edited/deleted event."""
+    prev_hash = ""
+    rows = conn.execute(
+        "SELECT id, kind, message, created_at, prev_hash, hash FROM events "
+        "WHERE engagement_id=? ORDER BY id", (eid,)).fetchall()
+    for r in rows:
+        expect = hashlib.sha256(
+            (prev_hash + _event_payload(eid, r["kind"], r["message"], r["created_at"])).encode()).hexdigest()
+        if (r["prev_hash"] or "") != prev_hash or r["hash"] != expect:
+            return {"ok": False, "length": len(rows), "broken_at": r["id"], "head": None}
+        prev_hash = r["hash"]
+    return {"ok": True, "length": len(rows), "broken_at": None, "head": prev_hash}
 
 
 # --- AD graph ------------------------------------------------------------
