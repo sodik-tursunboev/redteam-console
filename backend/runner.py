@@ -1,0 +1,175 @@
+"""Tool runner: the ONLY path from the app to a target.
+
+Every run is scope-checked first (fails closed), then either shells out to the
+real tool or — when the binary is missing or sample mode is asked for — replays
+a saved sample so the console still demos offline. Output is parsed and written
+to the workspace, and every run (allowed or blocked) lands on the timeline.
+
+A tool reads its output either from stdout (nmap, nuclei) or from a temp file it
+writes (ffuf). The argv builder gets a context with .target/.out/.wordlist and
+ignores what it doesn't need.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+from types import SimpleNamespace
+from urllib.parse import urlparse
+
+import db
+import parsers
+import scope
+
+SAMPLES = os.path.join(os.path.dirname(__file__), "samples")
+
+
+def _nmap_argv(c):
+    return ["nmap", "-oX", "-", "-Pn", "-T4", c.target]
+
+
+def _nuclei_argv(c):
+    return ["nuclei", "-jsonl", "-silent", "-u", c.target]
+
+
+def _ffuf_argv(c):
+    return ["ffuf", "-u", c.target.rstrip("/") + "/FUZZ", "-w", c.wordlist,
+            "-of", "json", "-o", c.out, "-s"]
+
+
+# read: "stdout" -> parse the process stdout; "file" -> parse a temp file the tool wrote.
+# phase: where the tool sits on the kill chain. kind: how its output is stored.
+TOOLS = {
+    "nmap":    {"bin": "nmap",   "argv": _nmap_argv,   "read": "stdout", "phase": "recon",
+                "parse": parsers.parse_nmap_xml,     "sample": "nmap_sample.xml",    "kind": "hosts"},
+    "nuclei":  {"bin": "nuclei", "argv": _nuclei_argv, "read": "stdout", "phase": "recon",
+                "parse": parsers.parse_nuclei_jsonl, "sample": "nuclei_sample.jsonl", "kind": "findings"},
+    "ffuf":    {"bin": "ffuf",   "argv": _ffuf_argv,   "read": "file", "needs_wordlist": True,
+                "phase": "recon",
+                "parse": parsers.parse_ffuf_json,    "sample": "ffuf_sample.json",   "kind": "findings"},
+    "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold",
+                "parse": parsers.parse_netexec,      "sample": "netexec_sample.txt", "kind": "creds"},
+}
+
+
+def _netexec_live(target: str, creds: str, protocol: str | None, timeout: int) -> str:
+    """Live NetExec run. Passwords are written to a temp file used only for the
+    test, then deleted — they are never stored, parsed, or logged.
+    # ponytail: untested in this env (no nxc on Windows); the parser is the
+    #           verified part. The live argv is a standard NetExec invocation.
+    """
+    pairs = [c for c in (creds or "").splitlines() if ":" in c]
+    users = "\n".join(p.split(":", 1)[0].strip() for p in pairs)
+    passwords = "\n".join(p.split(":", 1)[1] for p in pairs)
+    uf = pf = None
+    try:
+        uf, pf = tempfile.mkstemp(suffix=".u")[1], tempfile.mkstemp(suffix=".p")[1]
+        with open(uf, "w", encoding="utf-8") as f:
+            f.write(users)
+        with open(pf, "w", encoding="utf-8") as f:
+            f.write(passwords)
+        argv = ["nxc", protocol or "smb", target, "-u", uf, "-p", pf, "--continue-on-success"]
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return proc.stdout
+    finally:
+        for p in (uf, pf):
+            if p and os.path.exists(p):
+                os.unlink(p)
+
+
+def _host_of(target: str) -> str:
+    """Pull the host/IP out of a URL or host:port so the gate checks the real host."""
+    if "://" in target:
+        return urlparse(target).hostname or target
+    return target.split("/")[0].split(":")[0]
+
+
+class OutOfScope(Exception):
+    pass
+
+
+def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> tuple[str, str]:
+    """Return (raw_output, source). Live binary if present, else the saved sample."""
+    if shutil.which(spec["bin"]) is None:
+        with open(os.path.join(SAMPLES, spec["sample"]), encoding="utf-8") as f:
+            return f.read(), "sample"
+
+    out_path = None
+    try:
+        if spec["read"] == "file":
+            fd, out_path = tempfile.mkstemp(suffix=".json")
+            os.close(fd)
+        ctx = SimpleNamespace(target=target, out=out_path, wordlist=wordlist)
+        proc = subprocess.run(spec["argv"](ctx), capture_output=True, text=True, timeout=timeout)
+        if spec["read"] == "stdout":
+            return proc.stdout, "live"
+        with open(out_path, encoding="utf-8") as f:
+            return f.read(), "live"
+    finally:
+        if out_path and os.path.exists(out_path):
+            os.unlink(out_path)
+
+
+def run_tool(conn, eng: dict, tool: str, target: str,
+             use_sample: bool = False, wordlist: str | None = None,
+             creds: str | None = None, protocol: str | None = None,
+             timeout: int = 300) -> dict:
+    if tool not in TOOLS:
+        raise ValueError(f"unknown tool: {tool}")
+    spec = TOOLS[tool]
+    host = _host_of(target)
+
+    # --- the gate -------------------------------------------------------
+    if not scope.in_scope(host, eng["scope"]):
+        msg = f"{tool} refused: {host} is out of scope"
+        db.add_event(conn, eng["id"], "BLOCKED", msg)
+        raise OutOfScope(msg)
+
+    want_live = not use_sample and shutil.which(spec["bin"]) is not None
+    if want_live and spec.get("needs_wordlist") and not wordlist:
+        raise ValueError(f"{tool} needs a wordlist to run live (or tick sample mode)")
+    if want_live and spec.get("needs_creds") and not creds:
+        raise ValueError(f"{tool} needs credentials to test (user:pass per line), or tick sample mode")
+
+    # --- get raw output: live binary, or sample ------------------------
+    if not want_live:
+        with open(os.path.join(SAMPLES, spec["sample"]), encoding="utf-8") as f:
+            raw, source = f.read(), "sample"
+    elif tool == "netexec":
+        raw, source = _netexec_live(target, creds, protocol, timeout), "live"
+    else:
+        raw, source = _raw_output(spec, target, wordlist, timeout)
+
+    parsed = spec["parse"](raw)
+
+    # --- store ----------------------------------------------------------
+    if spec["kind"] == "hosts":
+        for h in parsed:
+            hid = db.upsert_host(conn, eng["id"], h["address"], h["hostnames"])
+            for s in h["services"]:
+                db.upsert_service(conn, hid, s)
+        count = sum(len(h["services"]) for h in parsed)
+        summary = f"{len(parsed)} hosts, {count} open services"
+    elif spec["kind"] == "creds":
+        valid = [c for c in parsed if c.get("valid")]
+        admins = sum(1 for c in valid if c.get("admin"))
+        for c in valid:
+            db.add_credential(conn, eng["id"], c, tool)
+            label = ((c.get("domain") + "\\") if c.get("domain") else "") + c["user"]
+            db.add_finding(conn, eng["id"], tool, {
+                "name": f"valid credential: {label}",
+                "severity": "high" if c.get("admin") else "medium",
+                "host": c.get("host"),
+                "matched_at": f"{c.get('protocol')}" + (" · admin access" if c.get("admin") else ""),
+                "template": None,
+            })
+        summary = f"{len(valid)} valid credentials ({admins} admin)"  # no passwords in the summary
+    else:
+        for f in parsed:
+            db.add_finding(conn, eng["id"], tool, f)
+        summary = f"{len(parsed)} findings"
+    conn.commit()
+
+    db.add_event(conn, eng["id"], "RUN", f"{tool} ({source}) on {target} -> {summary}")
+    return {"tool": tool, "source": source, "summary": summary, "count": len(parsed)}

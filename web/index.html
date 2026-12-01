@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Red-Team Console</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+         background: #0d1117; color: #c9d1d9; }
+  header { padding: 10px 16px; border-bottom: 1px solid #30363d; display: flex;
+           align-items: baseline; gap: 12px; }
+  header h1 { font-size: 15px; margin: 0; color: #e6c07b; letter-spacing: .5px; }
+  header small { color: #768390; }
+  main { display: grid; grid-template-columns: 300px 1fr; gap: 0; height: calc(100vh - 44px); }
+  aside { border-right: 1px solid #30363d; padding: 14px; overflow: auto; }
+  section { padding: 14px 18px; overflow: auto; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #768390;
+       margin: 18px 0 8px; }
+  h2:first-child { margin-top: 0; }
+  input, select, textarea, button { font: inherit; background: #161b22; color: #c9d1d9;
+    border: 1px solid #30363d; border-radius: 6px; padding: 6px 8px; width: 100%; }
+  textarea { resize: vertical; min-height: 56px; }
+  button { cursor: pointer; background: #21262d; border-color: #30363d; }
+  button.primary { background: #238636; border-color: #2ea043; color: #fff; }
+  button:hover { filter: brightness(1.15); }
+  .row { display: flex; gap: 8px; margin: 6px 0; }
+  .eng { padding: 7px 9px; border: 1px solid #30363d; border-radius: 6px; margin: 5px 0;
+         cursor: pointer; }
+  .eng.active { border-color: #e6c07b; background: #161b22; }
+  .eng small { color: #768390; display: block; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #21262d; font-size: 13px; }
+  th { color: #768390; font-weight: normal; }
+  .sev { font-weight: bold; }
+  .critical { color: #f85149; } .high { color: #ff7b72; } .medium { color: #e3b341; }
+  .low { color: #79c0ff; } .info, .unknown { color: #768390; }
+  .pill { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #21262d; color: #768390; }
+  .ev { border-left: 2px solid #30363d; padding: 3px 10px; margin: 2px 0; font-size: 13px; }
+  .ev.RUN { border-color: #2ea043; } .ev.BLOCKED { border-color: #f85149; }
+  .ev small { color: #768390; }
+  .muted { color: #768390; }
+  .err { color: #f85149; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RED-TEAM CONSOLE</h1><small>recon slice · scope-gated · sample mode when tools absent</small>
+</header>
+<main>
+  <aside>
+    <h2>New engagement</h2>
+    <input id="name" placeholder="engagement name">
+    <textarea id="scope" placeholder="scope, one per line&#10;10.10.10.0/24&#10;*.acme.test"></textarea>
+    <button class="primary" onclick="createEng()">Create</button>
+    <h2>Engagements</h2>
+    <div id="englist"></div>
+  </aside>
+  <section>
+    <div id="detail" class="muted">Create or pick an engagement to begin.</div>
+  </section>
+</main>
+<script src="/web/vendor/cytoscape.min.js"></script>
+<script>
+const api = (p, o) => fetch("/api" + p, o).then(async r => {
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+});
+let active = null;
+
+async function createEng() {
+  const name = document.getElementById("name").value.trim();
+  if (!name) return;
+  const scope = document.getElementById("scope").value.split("\n").map(s => s.trim()).filter(Boolean);
+  const e = await api("/engagements", {
+    method: "POST", headers: {"content-type": "application/json"},
+    body: JSON.stringify({name, scope})
+  });
+  document.getElementById("name").value = "";
+  document.getElementById("scope").value = "";
+  await loadList(); select(e.id);
+}
+
+async function loadList() {
+  const list = await api("/engagements");
+  document.getElementById("englist").innerHTML = list.map(e =>
+    `<div class="eng ${e.id===active?'active':''}" onclick="select(${e.id})">
+       ${esc(e.name)}<small>#${e.id} · ${e.scope.length} scope entries</small></div>`).join("")
+    || `<div class="muted">none yet</div>`;
+}
+
+async function select(id) {
+  active = id; await loadList();
+  const e = await api("/engagements/" + id);
+  document.getElementById("detail").innerHTML = `
+    <h2>${esc(e.name)} <span class="pill">#${e.id}</span>
+      <button style="width:auto;float:right" onclick="window.open('/api/engagements/${e.id}/report','_blank')">Report ↗</button></h2>
+    <div class="muted" style="margin-bottom:12px">scope: ${e.scope.map(esc).join(", ") || "—"}</div>
+    <div class="row">
+      <select id="tool" style="max-width:150px">
+        <optgroup label="Recon">
+          <option value="nmap">nmap</option><option value="nuclei">nuclei</option><option value="ffuf">ffuf</option>
+        </optgroup>
+        <optgroup label="Foothold">
+          <option value="netexec">netexec (creds)</option>
+        </optgroup>
+      </select>
+      <input id="target" placeholder="target (in scope), e.g. 10.10.10.5 or http://web.acme.test">
+      <label class="muted" style="display:flex;align-items:center;gap:4px;white-space:nowrap">
+        <input type="checkbox" id="sample" style="width:auto" checked> sample</label>
+      <button class="primary" style="max-width:90px" onclick="runTool()">Run</button>
+    </div>
+    <div class="row">
+      <input id="wordlist" placeholder="ffuf wordlist path — live runs only">
+    </div>
+    <div class="row">
+      <select id="proto" style="max-width:90px">
+        <option>smb</option><option>winrm</option><option>ssh</option><option>ldap</option><option>mssql</option>
+      </select>
+      <input id="creds" placeholder="netexec creds to TEST — live only, user:pass per line (never stored)">
+    </div>
+    <div id="runmsg"></div>
+    <div id="work"></div>
+    <h2>Vulnerabilities <button style="width:auto;float:right" onclick="correlate()">Correlate CVEs ⚙</button></h2>
+    <div id="vulns" class="muted">run nmap, then correlate discovered service versions against known CVEs</div>
+    <h2>Loot</h2>
+    <div class="row">
+      <input id="l_name" placeholder="artefact name" style="max-width:220px">
+      <input id="l_host" placeholder="host" style="max-width:120px">
+      <input id="l_kind" placeholder="kind (file / screenshot / hashes)">
+      <button class="primary" style="max-width:80px" onclick="logLoot()">Log</button>
+    </div>
+    <div id="loot" class="muted">log captured artefacts (files, screenshots, dumps)</div>
+    <h2>AD graph <span class="pill">priv-esc / lateral</span>
+      <button style="width:auto;float:right" onclick="ingestCertipy()">Load ADCS ↓</button>
+      <button style="width:auto;float:right;margin-right:6px" onclick="ingestSample()">Load sample AD ↓</button></h2>
+    <div class="muted" style="font-size:12px;margin-bottom:4px">
+      <span style="color:#ffd700">●</span> owned &nbsp; <span style="color:#f85149">●</span> high-value &nbsp;
+      <span style="color:#e6c07b">▢</span> group &nbsp; <span style="color:#8bbf8b">▭</span> computer &nbsp;
+      <span style="color:#f85149">━</span> attack-path edge</div>
+    <div id="cy" style="height:380px;border:1px solid #30363d;border-radius:8px;background:#0d1117;margin-bottom:10px"></div>
+    <h2>Attack paths</h2>
+    <div id="paths" class="muted">ingest AD data; owned principals come from validated credentials</div>
+    <h2>Persistence cleanup <span class="pill">persist</span></h2>
+    <div id="cleanup"></div>
+    <div class="row">
+      <input id="p_mech" placeholder="what was placed on the target (your label)" style="max-width:280px">
+      <input id="p_host" placeholder="host" style="max-width:120px">
+      <input id="p_id" placeholder="identifier / name (to find it at cleanup)">
+      <button class="primary" style="max-width:80px" onclick="logPersist()">Log</button>
+    </div>
+    <div id="persist" class="muted">log anything you place on a target so it gets removed before the engagement closes</div>
+    <h2>Timeline</h2><div id="timeline"></div>`;
+  refresh();
+}
+
+async function runTool() {
+  const body = {
+    tool: document.getElementById("tool").value,
+    target: document.getElementById("target").value.trim(),
+    use_sample: document.getElementById("sample").checked,
+    wordlist: document.getElementById("wordlist").value.trim() || null,
+    creds: document.getElementById("creds").value.trim() || null,
+    protocol: document.getElementById("proto").value || null,
+  };
+  const msg = document.getElementById("runmsg");
+  try {
+    const r = await api(`/engagements/${active}/run`, {
+      method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
+    msg.innerHTML = `<div class="muted">✓ ${r.tool} (${r.source}): ${esc(r.summary)}</div>`;
+  } catch (e) {
+    msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`;
+  }
+  refresh();
+}
+
+async function ingest(kind) {
+  const msg = document.getElementById("runmsg");
+  try {
+    const c = await api(`/engagements/${active}/ingest`, {
+      method: "POST", headers: {"content-type": "application/json"},
+      body: JSON.stringify({kind, source: "sample"})});
+    msg.innerHTML = kind === "certipy"
+      ? `<div class="muted">✓ ADCS ingest: ${c.edges_added} ESC edges, ${c.findings_added} findings</div>`
+      : `<div class="muted">✓ AD ingest: ${c.nodes} nodes, ${c.edges} edges, ${c.owned} owned, ${c.high_value} high-value</div>`;
+  } catch (e) { msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+  refresh();
+}
+const ingestSample = () => ingest("bloodhound");
+const ingestCertipy = () => ingest("certipy");
+
+async function logPersist() {
+  const mechanism = document.getElementById("p_mech").value.trim();
+  if (!mechanism) return;
+  try {
+    await api(`/engagements/${active}/persistence`, {
+      method: "POST", headers: {"content-type": "application/json"},
+      body: JSON.stringify({mechanism, host: document.getElementById("p_host").value.trim() || null,
+        identifier: document.getElementById("p_id").value.trim() || null})});
+    ["p_mech", "p_host", "p_id"].forEach(i => document.getElementById(i).value = "");
+  } catch (e) { document.getElementById("runmsg").innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+  refresh();
+}
+async function markRemoved(pid) {
+  await api(`/engagements/${active}/persistence/${pid}/removed`, {method: "POST"}).catch(() => {});
+  refresh();
+}
+async function correlate() {
+  try {
+    const r = await api(`/engagements/${active}/correlate`, {method: "POST"});
+    document.getElementById("runmsg").innerHTML = `<div class="muted">✓ ${r.matched} known CVE(s) matched</div>`;
+  } catch (e) { document.getElementById("runmsg").innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+  refresh();
+}
+async function logLoot() {
+  const name = document.getElementById("l_name").value.trim();
+  if (!name) return;
+  try {
+    await api(`/engagements/${active}/loot`, {method: "POST", headers: {"content-type": "application/json"},
+      body: JSON.stringify({name, host: document.getElementById("l_host").value.trim() || null,
+        kind: document.getElementById("l_kind").value.trim() || null})});
+    ["l_name", "l_host", "l_kind"].forEach(i => document.getElementById(i).value = "");
+  } catch (e) { document.getElementById("runmsg").innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+  refresh();
+}
+
+let cy = null;
+async function drawGraph(ap) {
+  const cont = document.getElementById("cy");
+  if (!cont || typeof cytoscape === "undefined") return;
+  const g = await api(`/engagements/${active}/graph`).catch(() => ({nodes: [], edges: []}));
+  if (!g.nodes.length && !g.edges.length) { if (cy) { cy.destroy(); cy = null; } cont.innerHTML =
+    '<div class="muted" style="padding:20px">no graph yet — Load sample AD</div>'; return; }
+  const pe = new Set();   // edges on an attack path: "src|etype|dst"
+  (ap.paths || []).forEach(p => { for (let i = 1; i < p.path.length; i += 2) pe.add(p.path[i-1]+"|"+p.path[i]+"|"+p.path[i+1]); });
+  const nodes = new Map();
+  g.nodes.forEach(n => nodes.set(n.name, n));
+  g.edges.forEach(e => { [e.src, e.dst].forEach(x => { if (!nodes.has(x)) nodes.set(x, {name: x, ntype: "?", high_value: 0, owned: 0}); }); });
+  const els = [];
+  nodes.forEach(n => els.push({data: {id: n.name, label: n.name.split("@")[0], ntype: n.ntype, hv: n.high_value || 0, owned: n.owned || 0}}));
+  g.edges.forEach(e => els.push({data: {id: e.src+"|"+e.etype+"|"+e.dst, source: e.src, target: e.dst, label: e.etype, onpath: pe.has(e.src+"|"+e.etype+"|"+e.dst) ? 1 : 0}}));
+  if (cy) cy.destroy();
+  cont.innerHTML = "";
+  cy = cytoscape({ container: cont, elements: els,
+    style: [
+      {selector: "node", style: {"label": "data(label)", "font-size": 9, "color": "#c9d1d9", "background-color": "#30506a", "width": 16, "height": 16, "text-valign": "center", "text-halign": "right", "text-margin-x": 3}},
+      {selector: 'node[ntype="Group"]', style: {"background-color": "#e6c07b", "shape": "round-rectangle"}},
+      {selector: 'node[ntype="Computer"]', style: {"background-color": "#8bbf8b", "shape": "rectangle"}},
+      {selector: "node[hv=1]", style: {"border-width": 3, "border-color": "#f85149"}},
+      {selector: "node[owned=1]", style: {"background-color": "#d4a017", "border-width": 2, "border-color": "#ffd700"}},
+      {selector: "edge", style: {"width": 1, "line-color": "#30363d", "target-arrow-color": "#30363d", "target-arrow-shape": "triangle", "curve-style": "bezier", "label": "data(label)", "font-size": 7, "color": "#768390", "text-rotation": "autorotate"}},
+      {selector: "edge[onpath=1]", style: {"width": 3, "line-color": "#f85149", "target-arrow-color": "#f85149", "color": "#f85149"}},
+    ],
+    layout: {name: "cose", animate: false, padding: 20, nodeRepulsion: 9000}});
+}
+
+async function refresh() {
+  const [w, t, ap, pr] = await Promise.all([
+    api(`/engagements/${active}/workspace`), api(`/engagements/${active}/timeline`),
+    api(`/engagements/${active}/attack-paths`).catch(() => ({paths: []})),
+    api(`/engagements/${active}/persistence`).catch(() => ({items: [], outstanding: 0}))]);
+  let html = "<h2>Hosts & Services</h2>";
+  html += w.hosts.length ? w.hosts.map(h => `
+    <table><tr><th colspan="3">${esc(h.address)} ${h.hostnames.map(n=>`<span class="pill">${esc(n)}</span>`).join(" ")}</th></tr>
+    ${h.services.map(s=>`<tr><td>${s.port}/${s.proto}</td><td>${esc(s.service||"")}</td>
+      <td class="muted">${esc([s.product,s.version].filter(Boolean).join(" "))}</td></tr>`).join("")}</table>`).join("")
+    : `<div class="muted">no hosts yet</div>`;
+  html += "<h2>Credentials</h2>";
+  html += w.credentials && w.credentials.length ? `<table><tr><th>credential</th><th>host</th><th>proto</th><th>access</th></tr>
+    ${w.credentials.map(c=>`<tr><td>${esc((c.domain?c.domain+"\\":"")+c.username)}</td><td>${esc(c.host||"")}</td>
+      <td>${esc(c.protocol||"")}</td><td class="sev ${c.admin?"high":"low"}">${c.admin?"ADMIN":"valid"}</td></tr>`).join("")}</table>`
+    : `<div class="muted">no validated credentials yet</div>`;
+  html += "<h2>Findings</h2>";
+  html += w.findings.length ? `<table><tr><th>sev</th><th>name</th><th>host</th><th>where</th></tr>
+    ${w.findings.map(f=>`<tr><td class="sev ${f.severity}">${esc(f.severity||"")}</td>
+      <td>${esc(f.name||f.template||"")}</td><td>${esc(f.host||"")}</td>
+      <td class="muted">${esc(f.detail||"")}</td></tr>`).join("")}</table>`
+    : `<div class="muted">no findings yet</div>`;
+  document.getElementById("work").innerHTML = html;
+  const vd = document.getElementById("vulns");
+  if (vd) vd.innerHTML = w.vulnerabilities && w.vulnerabilities.length
+    ? `<table><tr><th>CVE</th><th>CVSS</th><th>title</th><th>host</th><th>service</th></tr>
+       ${w.vulnerabilities.map(v=>`<tr><td>${esc(v.cve)}</td>
+         <td class="sev ${v.cvss>=9?'critical':v.cvss>=7?'high':'medium'}">${v.cvss??''}</td>
+         <td>${esc(v.title||'')}</td><td>${esc(v.host||'')}</td><td class="muted">${esc(v.service||'')}</td></tr>`).join("")}</table>`
+    : `<div class="muted">run nmap, then Correlate CVEs</div>`;
+  const ld = document.getElementById("loot");
+  if (ld) ld.innerHTML = w.loot && w.loot.length
+    ? `<table><tr><th>artefact</th><th>host</th><th>kind</th><th>when</th></tr>
+       ${w.loot.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.host||'')}</td><td>${esc(l.kind||'')}</td>
+         <td class="muted">${esc(l.created_at||'')}</td></tr>`).join("")}</table>`
+    : `<div class="muted">log captured artefacts (files, screenshots, dumps)</div>`;
+  const pd = document.getElementById("paths");
+  if (pd) pd.innerHTML = ap.paths && ap.paths.length
+    ? ap.paths.map(pp=>`<div class="ev BLOCKED">${pp.path.map((x,i)=>i%2===0?`<b>${esc(x)}</b>`:`<span class="muted"> ─${esc(x)}→ </span>`).join("")} <small>(${pp.length} hops)</small></div>`).join("")
+    : `<div class="muted">no attack paths yet — validate a credential (run netexec), then Load sample AD</div>`;
+  drawGraph(ap);
+  const cl = document.getElementById("cleanup");
+  if (cl) cl.innerHTML = pr.outstanding
+    ? `<div class="ev BLOCKED">⚠ ${pr.outstanding} item(s) still planted — remove before closing the engagement</div>`
+    : (pr.items.length ? `<div class="ev" style="border-color:#2ea043">✓ all logged items removed</div>` : "");
+  const pdv = document.getElementById("persist");
+  if (pdv) pdv.innerHTML = pr.items.length
+    ? `<table><tr><th>status</th><th>mechanism</th><th>host</th><th>identifier</th><th></th></tr>
+       ${pr.items.map(it=>`<tr><td class="sev ${it.status==='PLANTED'?'high':'low'}">${esc(it.status)}</td>
+         <td>${esc(it.mechanism||'')}</td><td>${esc(it.host||'')}</td><td class="muted">${esc(it.identifier||'')}</td>
+         <td>${it.status==='PLANTED'?`<button style="width:auto;padding:2px 8px" onclick="markRemoved(${it.id})">Mark removed</button>`:''}</td></tr>`).join("")}</table>`
+    : `<div class="muted">log anything you place on a target so it gets removed before the engagement closes</div>`;
+  document.getElementById("timeline").innerHTML = t.map(e=>`
+    <div class="ev ${e.kind}">${esc(e.message)} <small>${e.created_at}</small></div>`).join("")
+    || `<div class="muted">nothing yet</div>`;
+}
+
+function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+loadList();
+</script>
+</body>
+</html>

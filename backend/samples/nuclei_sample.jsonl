@@ -1,0 +1,3 @@
+{"template-id":"nginx-version","info":{"name":"nginx version disclosure","severity":"info"},"host":"web.acme.test","matched-at":"http://web.acme.test"}
+{"template-id":"CVE-2021-41773","info":{"name":"Apache 2.4.49 Path Traversal","severity":"critical"},"host":"web.acme.test","matched-at":"http://web.acme.test/cgi-bin/.%2e/etc/passwd"}
+{"template-id":"exposed-git-config","info":{"name":"Exposed .git/config","severity":"medium"},"host":"web.acme.test","matched-at":"http://web.acme.test/.git/config"}

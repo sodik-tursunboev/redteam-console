@@ -1,0 +1,207 @@
+# Red-Team Console — Tooling Roadmap
+
+One plan for every tool we want in the console, mapped onto the same small
+pattern. Work top-to-bottom by wave; each tool is roughly a weekend.
+
+---
+
+## How a tool plugs in (the pattern)
+
+Every tool follows the exact shape already used by nmap / nuclei / ffuf / netexec /
+SharpHound / certipy. Nothing about the architecture changes as we add tools.
+
+1. **Pure parser** in `parsers.py`: raw tool output → list of plain dicts. No network, no DB.
+2. **Sample file** in `backend/samples/`: saved real output, so it runs offline.
+3. **One `TOOLS` entry** in `runner.py` (binary, argv builder, parser, sample, phase, `kind`) **or** an **ingest** function in `adgraph.py`-style glue for tools whose data is an exported file.
+4. **One test** (`tests/test_*.py`, plain asserts) against the sample.
+5. It inherits the scope gate, sample mode, workspace storage, timeline, graph and report **for free**.
+
+**Two integration styles:**
+- **Wrap (live)** — the console runs the binary and parses stdout/file. Scope-gated. `READ`/`WRITE`.
+- **Ingest (import)** — the operator runs the tool themselves and uploads the export; the console parses it. Touches no target, so no scope gate. Most "advanced" tooling comes in this way.
+
+**Risk classes** (already in the manifest model): `PASSIVE` · `READ` · `WRITE` (needs approval) · `INGEST` (import only).
+
+---
+
+## Workspace object types
+
+| Object | State | Produced by |
+|---|---|---|
+| Host / Service | ✅ | nmap, masscan, httpx |
+| Finding (severity) | ✅ | nuclei, ffuf, netexec, SharpHound, certipy, … |
+| Credential (no secrets) | ✅ | netexec; planned: kerbrute, impacket, hashcat |
+| Graph node / edge | ✅ | SharpHound, certipy |
+| Attack path | ✅ | path-finder |
+| Persistence item | ✅ | manual cleanup register |
+| **Vulnerability (CVE/CVSS)** | ⬜ | Nessus/OpenVAS import, searchsploit mapping |
+| **Loot / artifact** | ⬜ | screenshots, secretsdump, downloaded files |
+| **Web endpoint / param** | ⬜ | OpenAPI import, feroxbuster, arjun |
+| **OSINT entity (email/domain)** | ⬜ | theHarvester, subfinder |
+
+---
+
+## Status legend
+✅ built · 🔶 partial · ⬜ planned
+
+---
+
+## Phase 1 — Recon & OSINT  (PASSIVE / INGEST / READ)
+
+| Tool | What it is | Style | Produces | Risk | Status |
+|---|---|---|---|---|---|
+| nmap | port/service scan | wrap | hosts/services | READ | ✅ |
+| masscan | fast port sweep | wrap | services | READ | ⬜ |
+| httpx | HTTP probe + title/tech | wrap | web services | READ | ⬜ |
+| subfinder / amass | subdomain enumeration | wrap | hosts (OSINT) | PASSIVE | ⬜ |
+| dnsx | DNS resolve/bruteforce | wrap | hosts | READ | ⬜ |
+| whatweb / Wappalyzer | tech fingerprint | wrap | service tech tags | READ | ⬜ |
+| gowitness / aquatone | screenshot web hosts | wrap | loot (images) | READ | ⬜ |
+| theHarvester | emails/subdomains/names | wrap | OSINT entities | PASSIVE | ⬜ |
+| Shodan / Censys | internet asset data | ingest (API) | hosts/services | PASSIVE | ⬜ |
+
+## Phase 2 — Scanning & enumeration  (READ)
+
+| Tool | What it is | Style | Produces | Risk | Status |
+|---|---|---|---|---|---|
+| nuclei | templated vuln checks | wrap | findings | READ | ✅ |
+| nmap NSE | script scan | wrap | findings | READ | ⬜ |
+| nikto | web server issues | wrap | findings | READ | ⬜ |
+| enum4linux-ng | SMB/AD enumeration | wrap | shares/users/findings | READ | ⬜ |
+| snmpwalk / onesixtyone | SNMP enumeration | wrap | findings | READ | ⬜ |
+| sslscan / testssl.sh | TLS configuration | wrap | findings | READ | ⬜ |
+| ssh-audit | SSH configuration | wrap | findings | READ | ⬜ |
+| smbmap | share permissions | wrap | shares/findings | READ | ⬜ |
+
+## Phase 3 — Web application  (READ / WRITE)
+
+| Tool | What it is | Style | Produces | Risk | Status |
+|---|---|---|---|---|---|
+| ffuf | content discovery | wrap | web endpoints | READ | ✅ |
+| feroxbuster / gobuster | recursive content discovery | wrap | web endpoints | READ | ⬜ |
+| OpenAPI / Swagger import | API spec → endpoint model | ingest | web endpoints | INGEST | ⬜ |
+| arjun | HTTP parameter discovery | wrap | params | READ | ⬜ |
+| wpscan | WordPress audit | wrap | findings | READ | ⬜ |
+| dalfox | XSS testing | wrap | findings | WRITE | ⬜ |
+| sqlmap | SQL injection testing | wrap (sample-first) | findings | WRITE | ⬜ |
+| Burp / ZAP export | proxy scan results | ingest | findings | INGEST | ⬜ |
+
+## Phase 4 — Vulnerability correlation  (INGEST / PASSIVE)
+
+| Tool | What it is | Style | Produces | Risk | Status |
+|---|---|---|---|---|---|
+| Nessus / OpenVAS export | enterprise vuln scan | ingest (.nessus/XML) | vulnerabilities | INGEST | ⬜ |
+| searchsploit / Exploit-DB | service version → known exploits | ingest/local DB | vuln links on findings | PASSIVE | ⬜ |
+| NVD / CVE enrichment | CVE metadata + CVSS | ingest (API/offline) | severity/scoring | PASSIVE | ⬜ |
+| MITRE ATT&CK mapping | tag findings/edges to techniques | local map | technique tags | PASSIVE | ⬜ |
+
+## Phase 5 — Credential attacks (Foothold)  (READ / WRITE / INGEST — authorized)
+
+| Tool | What it is | Style | Produces | Risk | Status |
+|---|---|---|---|---|---|
+| netexec | credential validation (SMB/WinRM/SSH/LDAP/MSSQL) | wrap | credentials | WRITE | ✅ |
+| kerbrute | AD user enum + spray | wrap | users/credentials | WRITE | ⬜ |
+| hydra | service login testing | wrap (sample-first) | credentials | WRITE | ⬜ |
+| impacket GetUserSPNs | Kerberoast (request tickets) | wrap | roastable accounts | READ | ⬜ |
+| impacket GetNPUsers | AS-REP roast | wrap | roastable accounts | READ | ⬜ |
+| impacket secretsdump | dump hashes (ingest result) | ingest | credentials *(identity only, no secret stored)* | INGEST | ⬜ |
+| hashcat / john potfile | offline crack results | ingest | credentials *(cracked = user, not password)* | INGEST | ⬜ |
+| Responder log | captured auth (ingest log) | ingest | credentials *(identity only)* | INGEST | ⬜ |
+
+## Phase 6 — AD / identity (Priv-esc / Lateral)  (INGEST)
+
+| Tool | What it is | Style | Produces | Risk | Status |
+|---|---|---|---|---|---|
+| SharpHound ingest | AD collection → graph | ingest | nodes/edges | INGEST | ✅ |
+| Sessions / RBCD / DCSync edges | derived attack edges | parser | edges + findings | INGEST | ✅ |
+| certipy (ADCS ESC) | cert-template abuse | ingest | edges + findings | INGEST | 🔶 (ESC1; add ESC2/4/8) |
+| ldapdomaindump | LDAP dump → users/groups/computers | ingest | graph + findings | INGEST | ⬜ |
+| BloodHound CE API | pull graph from BH CE | ingest (API) | nodes/edges | INGEST | ⬜ |
+| PingCastle / PurpleKnight | AD hygiene report | ingest | findings | INGEST | ⬜ |
+| GPO / SYSVOL (gpp) | Group Policy issues (cpassword) | ingest | findings/creds | INGEST | ⬜ |
+
+## Phase 7 — Network / infrastructure  (INGEST / READ)
+
+| Tool | What it is | Style | Produces | Risk | Status |
+|---|---|---|---|---|---|
+| Nessus/OpenVAS (shared w/ P4) | network vuln scan | ingest | vulnerabilities | INGEST | ⬜ |
+| nmap vuln scripts | known-CVE checks | wrap | findings | READ | ⬜ |
+| SSH / SNMP / SMB config review | from P2 enumerators | wrap | findings | READ | ⬜ |
+
+## Phase 8 — Cloud & container  (INGEST)
+
+| Tool | What it is | Style | Produces | Risk | Status |
+|---|---|---|---|---|---|
+| ScoutSuite | AWS/Azure/GCP posture | ingest (JSON) | cloud findings | INGEST | ⬜ |
+| Prowler | AWS/Azure benchmark | ingest | cloud findings | INGEST | ⬜ |
+| trivy / grype | image / IaC scan | ingest | vulnerabilities | INGEST | ⬜ |
+
+## Phase 9 — Post-exploitation orchestration  (DOCUMENT — track, don't automate)
+
+The console **tracks** operator-run sessions; it does not launch exploitation or
+generate payloads. It reads each tool's own API/log for situational awareness.
+
+| Tool | What it is | Style | Produces | Status |
+|---|---|---|---|---|
+| Metasploit RPC | list sessions / loot / notes | ingest (RPC) | loot, hosts, notes | ⬜ |
+| Sliver / C2 session log | active session inventory | ingest (log) | session notes | ⬜ |
+| linpeas / winpeas output | local priv-esc enum results | ingest | findings | ⬜ |
+
+## Phase 10 — Persistence (DOCUMENT ONLY)
+
+| Capability | What it is | Status |
+|---|---|---|
+| Cleanup register | log what was placed on a target, mark removed | ✅ |
+| Categories + ATT&CK tag | classify each item | ⬜ |
+| Cleanup reminders / overdue flag | nudge until removed | ⬜ |
+| Register export in report | fail-safe: report warns if anything is unremoved | ✅ |
+
+---
+
+## Cross-cutting / platform work
+
+| Area | Task | Status |
+|---|---|---|
+| Data | `vulnerabilities`, `loot`, `endpoints`, `osint` tables | ⬜ |
+| Report | PDF + DOCX + JSON/CSV export; executive summary; CVSS risk roll-up | 🔶 (HTML done) |
+| Evidence | content hashing + tamper-evident audit chain (from the LOGICBREAKER threat model) | ⬜ |
+| AuthZ | platform login, RBAC, multi-user, per-engagement membership | ⬜ |
+| Scope | CIDR expansion, exclusions, approval workflow for WRITE tools | 🔶 (gate done) |
+| UI | migrate the single-file UI to React + a real graph view (filters, pivoting) | ⬜ |
+| Ops | git repo + `.gitignore`, CI running the test suite, Docker compose for a lab (DVWA/crAPI/GOAD) | ⬜ |
+| Scheduler | queue + background workers for long scans | ⬜ |
+
+---
+
+## Safety guardrails (do not drift)
+
+- The console **orchestrates existing, authorized tools** and **records evidence**. It never writes exploits, implants, payloads, or detection-evasion code.
+- **Everything is scope-gated or import-only.** Live tools fail closed; ingest tools touch no target.
+- **No secrets at rest.** Credential objects store *which account works where*, never passwords or hashes. secretsdump/hashcat/Responder ingests record identities only.
+- **WRITE tools** (sqlmap, hydra, dalfox, spray) require explicit approval and run sample-first by default.
+- **Persistence is a logbook**, not a planter: it documents operator actions so they get cleaned up and the report flags anything left behind.
+- Only ever point live tools at a lab you own or a system with written authorization.
+
+---
+
+## Build order (waves)
+
+Each wave is a coherent, demoable increment. Rough size: S/M/L.
+
+- **Wave A — finish current & harden** (S): verify Persist live; add `vulnerabilities` + `loot` tables; git repo + `.gitignore` + CI.
+- **Wave B — recon breadth** (M): httpx, masscan, subfinder, dnsx, whatweb, gowitness (screenshots → loot).
+- **Wave C — enumeration** (M): nikto, enum4linux-ng, sslscan/testssl, smbmap, snmp.
+- **Wave D — web app** (L): feroxbuster, OpenAPI import, arjun, wpscan, dalfox, sqlmap (sample-first), Burp/ZAP import.
+- **Wave E — vuln management** (M): Nessus/OpenVAS import → `vulnerabilities`; searchsploit/CVE enrichment; CVSS roll-up; MITRE ATT&CK tags.
+- **Wave F — creds & AD depth** (L): kerbrute, impacket (GetUserSPNs/GetNPUsers/secretsdump ingest), hashcat potfile ingest, Responder ingest, ldapdomaindump, BloodHound CE, PingCastle; more ADCS ESC types.
+- **Wave G — cloud & container** (M): ScoutSuite, Prowler, trivy/grype → `vulnerabilities`.
+- **Wave H — reporting & platform** (L): PDF/DOCX/JSON export, evidence hashing + audit chain, RBAC/multi-user, React migration, lab compose.
+- **Wave I — post-ex orchestration** (M): Metasploit RPC loot/session ingest, linpeas/winpeas ingest, C2 session tracking (document only).
+
+**Recommended start:** Wave A (lock in what exists + version control), then Wave B.
+
+---
+
+## Current status snapshot (2026-12-01)
+
+Built & tested (7 test files green): Recon (nmap/nuclei/ffuf) · Foothold (netexec, credentials) · Priv-esc/Lateral (SharpHound + certipy ingest, sessions/RBCD/DCSync/Kerberoast, attack-path finder, Cytoscape graph) · Persist (cleanup register — code-complete, pending one live re-verify) · HTML report. Not yet in git.

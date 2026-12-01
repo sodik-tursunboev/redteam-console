@@ -1,0 +1,154 @@
+"""Render an engagement to a standalone, printable HTML report.
+
+Pure function: takes the same dicts the API already returns and emits one
+self-contained HTML string (no external CSS/JS), so it prints cleanly to PDF.
+Everything from the workspace is escaped — a report gets shared, so a hostile
+service name or path must never inject markup.
+"""
+from __future__ import annotations
+
+import html
+
+_SEV_ORDER = ["critical", "high", "medium", "low", "info", "unknown"]
+_SEV_COLOR = {"critical": "#b11", "high": "#c33", "medium": "#b80",
+              "low": "#06c", "info": "#666", "unknown": "#666"}
+
+
+def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
+                attack_paths: list[dict] | None = None, persistence: dict | None = None) -> str:
+    e = html.escape
+    name = e(eng["name"])
+    scope = ", ".join(e(s) for s in eng["scope"]) or "—"
+
+    counts = {k: 0 for k in _SEV_ORDER}
+    for f in ws["findings"]:
+        counts[f.get("severity") or "unknown"] = counts.get(f.get("severity") or "unknown", 0) + 1
+    summary = " ".join(
+        f'<span class="chip" style="background:{_SEV_COLOR[k]}">{counts[k]} {k}</span>'
+        for k in _SEV_ORDER if counts.get(k))
+
+    host_rows = []
+    for h in ws["hosts"]:
+        names = " ".join(f"<em>{e(n)}</em>" for n in h["hostnames"])
+        svcs = "".join(
+            f"<tr><td>{s['port']}/{e(s['proto'])}</td><td>{e(s.get('service') or '')}</td>"
+            f"<td>{e(' '.join(x for x in [s.get('product'), s.get('version')] if x))}</td></tr>"
+            for s in h["services"]) or '<tr><td colspan="3"><i>no open ports</i></td></tr>'
+        host_rows.append(
+            f'<h3>{e(h["address"])} {names}</h3>'
+            f'<table><tr><th>port</th><th>service</th><th>product</th></tr>{svcs}</table>')
+    hosts_html = "".join(host_rows) or "<p><i>No hosts discovered.</i></p>"
+
+    fsorted = sorted(ws["findings"], key=lambda f: _SEV_ORDER.index(f.get("severity") or "unknown")
+                     if (f.get("severity") or "unknown") in _SEV_ORDER else 9)
+    finding_rows = "".join(
+        f'<tr><td><b style="color:{_SEV_COLOR.get(f.get("severity"), "#666")}">{e(f.get("severity") or "")}</b></td>'
+        f'<td>{e(f.get("name") or f.get("template") or "")}</td><td>{e(f.get("tool") or "")}</td>'
+        f'<td>{e(f.get("host") or "")}</td><td class="mono">{e(f.get("detail") or "")}</td></tr>'
+        for f in fsorted) or '<tr><td colspan="5"><i>No findings.</i></td></tr>'
+
+    vuln_rows = "".join(
+        f'<tr><td class="mono">{e(v["cve"])}</td>'
+        f'<td><b style="color:{"#b11" if (v.get("cvss") or 0) >= 9 else "#c33" if (v.get("cvss") or 0) >= 7 else "#b80"}">'
+        f'{e(str(v.get("cvss") if v.get("cvss") is not None else ""))}</b></td>'
+        f'<td>{e(v.get("title") or "")}</td><td>{e(v.get("host") or "")}</td>'
+        f'<td class="mono">{e(v.get("service") or "")}</td></tr>'
+        for v in ws.get("vulnerabilities", []))
+    vulns_html = (f'<table><tr><th>CVE</th><th>CVSS</th><th>title</th><th>host</th><th>service</th></tr>'
+                  f'{vuln_rows}</table>' if ws.get("vulnerabilities") else "<p><i>None correlated.</i></p>")
+
+    loot_rows = "".join(
+        f'<tr><td>{e(l.get("name") or "")}</td><td>{e(l.get("host") or "")}</td>'
+        f'<td>{e(l.get("kind") or "")}</td><td class="mono">{e(l.get("sha256") or "")}</td></tr>'
+        for l in ws.get("loot", []))
+    loot_html = (f'<table><tr><th>artefact</th><th>host</th><th>kind</th><th>sha256</th></tr>{loot_rows}</table>'
+                 if ws.get("loot") else "<p><i>None.</i></p>")
+
+    cred_rows = "".join(
+        f'<tr><td class="mono">{e(((c.get("domain") + chr(92)) if c.get("domain") else "") + c["username"])}</td>'
+        f'<td>{e(c.get("host") or "")}</td><td>{e(c.get("protocol") or "")}</td>'
+        f'<td><b style="color:{"#b11" if c.get("admin") else "#06c"}">'
+        f'{"ADMIN" if c.get("admin") else "valid"}</b></td><td>{e(c.get("tool") or "")}</td></tr>'
+        for c in ws.get("credentials", []))
+    creds_html = (f'<table><tr><th>credential</th><th>host</th><th>proto</th>'
+                  f'<th>access</th><th>via</th></tr>{cred_rows}</table>'
+                  if cred_rows else "<p><i>No validated credentials.</i></p>")
+
+    path_rows = []
+    for p in (attack_paths or []):
+        parts = []
+        for i, x in enumerate(p["path"]):
+            parts.append(f"<b>{e(x)}</b>" if i % 2 == 0
+                         else f' <span style="color:#b11">&mdash;{e(x)}&rarr;</span> ')
+        path_rows.append(f'<div class="ev" style="border-color:#b11">{"".join(parts)} '
+                         f'<span class="muted">({p["length"]} hops)</span></div>')
+    paths_html = "".join(path_rows) or (
+        "<p><i>No attack paths from owned principals. Ingest AD data and validate "
+        "credentials to populate this.</i></p>")
+
+    persistence = persistence or {"items": [], "outstanding": 0}
+    outstanding = persistence["outstanding"]
+    cleanup_banner = (
+        f'<p style="background:#b11;color:#fff;padding:8px 12px;border-radius:6px"><b>⚠ '
+        f'{outstanding} item(s) still PLANTED — remove before closing the engagement.</b></p>'
+        if outstanding else
+        '<p style="background:#2a7;color:#fff;padding:8px 12px;border-radius:6px">'
+        '<b>✓ All logged items removed.</b></p>' if persistence["items"] else "")
+    p_rows = "".join(
+        f'<tr><td><b style="color:{"#b11" if it["status"]=="PLANTED" else "#2a7"}">{e(it["status"])}</b></td>'
+        f'<td>{e(it.get("mechanism") or "")}</td><td>{e(it.get("host") or "")}</td>'
+        f'<td class="mono">{e(it.get("identifier") or "")}</td>'
+        f'<td class="muted">{e(it.get("removed_at") or it.get("planted_at") or "")}</td></tr>'
+        for it in persistence["items"])
+    persistence_html = (f'{cleanup_banner}<table><tr><th>status</th><th>mechanism</th><th>host</th>'
+                        f'<th>identifier</th><th>when</th></tr>{p_rows}</table>'
+                        if persistence["items"] else "<p><i>Nothing logged.</i></p>")
+
+    timeline_rows = "".join(
+        f'<div class="ev"><b>{e(t["kind"])}</b> {e(t["message"])} <span class="muted">{e(t["created_at"])}</span></div>'
+        for t in timeline) or "<p><i>No activity.</i></p>"
+
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>{name} — Engagement Report</title>
+<style>
+  body {{ font: 14px/1.5 -apple-system, Segoe UI, Arial, sans-serif; color: #1a1a1a;
+         max-width: 900px; margin: 40px auto; padding: 0 20px; }}
+  h1 {{ margin-bottom: 2px; }} h2 {{ border-bottom: 2px solid #eee; padding-bottom: 4px; margin-top: 32px; }}
+  h3 {{ margin: 18px 0 4px; font-family: ui-monospace, Consolas, monospace; }}
+  .meta {{ color: #666; margin-bottom: 20px; }}
+  table {{ border-collapse: collapse; width: 100%; margin: 6px 0 14px; }}
+  th, td {{ text-align: left; padding: 5px 8px; border-bottom: 1px solid #eee; }}
+  th {{ color: #666; font-weight: 600; font-size: 12px; text-transform: uppercase; }}
+  .chip {{ color: #fff; padding: 2px 9px; border-radius: 10px; font-size: 12px; margin-right: 4px; }}
+  .mono, .ev {{ font-family: ui-monospace, Consolas, monospace; font-size: 13px; }}
+  .ev {{ border-left: 3px solid #ddd; padding: 2px 10px; margin: 2px 0; }}
+  .muted {{ color: #999; }}
+  footer {{ margin-top: 40px; color: #999; font-size: 12px; border-top: 1px solid #eee; padding-top: 10px; }}
+  @media print {{ body {{ margin: 0; }} }}
+</style></head><body>
+<h1>{name}</h1>
+<div class="meta">Engagement #{eng["id"]} · generated {e(generated_at)}<br>
+  <b>Scope:</b> {scope}</div>
+<p>{summary or "<i>no findings yet</i>"}</p>
+<h2>Hosts &amp; Services</h2>
+{hosts_html}
+<h2>Findings</h2>
+<table><tr><th>severity</th><th>finding</th><th>tool</th><th>host</th><th>where</th></tr>{finding_rows}</table>
+<h2>Vulnerabilities (known CVEs)</h2>
+{vulns_html}
+<h2>Loot</h2>
+{loot_html}
+<h2>Validated credentials</h2>
+<p class="muted">Passwords are never stored — only which account authenticates where.</p>
+{creds_html}
+<h2>AD attack paths</h2>
+<p class="muted">Shortest route from an owned principal to a high-value target.</p>
+{paths_html}
+<h2>Persistence cleanup</h2>
+<p class="muted">Everything placed on a target during the engagement, and whether it was removed.</p>
+{persistence_html}
+<h2>Activity timeline</h2>
+{timeline_rows}
+<footer>Red-Team Console — authorised engagement evidence. Findings are leads; validate before reporting as confirmed.</footer>
+</body></html>"""

@@ -1,0 +1,48 @@
+{
+  "domains": {
+    "meta": {"type": "domains", "count": 1},
+    "data": [
+      {"ObjectIdentifier": "S-1-5-21-ACME", "Properties": {"name": "ACME.TEST", "highvalue": true},
+       "Aces": [
+         {"PrincipalSID": "S-1-5-21-ACME-1202", "PrincipalType": "Group", "RightName": "GetChanges"},
+         {"PrincipalSID": "S-1-5-21-ACME-1202", "PrincipalType": "Group", "RightName": "GetChangesAll"}
+       ]}
+    ]
+  },
+  "users": {
+    "meta": {"type": "users", "count": 4},
+    "data": [
+      {"ObjectIdentifier": "S-1-5-21-ACME-1104", "Properties": {"name": "ALICE@ACME.TEST", "domain": "ACME.TEST", "enabled": true, "highvalue": false}, "Aces": []},
+      {"ObjectIdentifier": "S-1-5-21-ACME-1105", "Properties": {"name": "SVC-WEB@ACME.TEST", "domain": "ACME.TEST", "enabled": true, "highvalue": false, "hasspn": true, "serviceprincipalnames": ["HTTP/web01.acme.test"]}, "Aces": []},
+      {"ObjectIdentifier": "S-1-5-21-ACME-1106", "Properties": {"name": "BOB@ACME.TEST", "domain": "ACME.TEST", "enabled": true, "highvalue": false}, "Aces": []},
+      {"ObjectIdentifier": "S-1-5-21-ACME-1107", "Properties": {"name": "DAUSER@ACME.TEST", "domain": "ACME.TEST", "enabled": true, "highvalue": false}, "Aces": []}
+    ]
+  },
+  "groups": {
+    "meta": {"type": "groups", "count": 3},
+    "data": [
+      {"ObjectIdentifier": "S-1-5-21-ACME-1201", "Properties": {"name": "HELP DESK@ACME.TEST", "highvalue": false},
+       "Members": [{"ObjectIdentifier": "S-1-5-21-ACME-1104", "ObjectType": "User"}, {"ObjectIdentifier": "S-1-5-21-ACME-1106", "ObjectType": "User"}],
+       "Aces": []},
+      {"ObjectIdentifier": "S-1-5-21-ACME-1202", "Properties": {"name": "IT ADMINS@ACME.TEST", "highvalue": false},
+       "Members": [],
+       "Aces": [{"PrincipalSID": "S-1-5-21-ACME-1201", "PrincipalType": "Group", "RightName": "GenericAll", "IsInherited": false}]},
+      {"ObjectIdentifier": "S-1-5-21-ACME-1203", "Properties": {"name": "DOMAIN ADMINS@ACME.TEST", "highvalue": true},
+       "Members": [{"ObjectIdentifier": "S-1-5-21-ACME-1202", "ObjectType": "Group"}, {"ObjectIdentifier": "S-1-5-21-ACME-1107", "ObjectType": "User"}],
+       "Aces": []}
+    ]
+  },
+  "computers": {
+    "meta": {"type": "computers", "count": 2},
+    "data": [
+      {"ObjectIdentifier": "S-1-5-21-ACME-1301", "Properties": {"name": "WEB01.ACME.TEST", "highvalue": false},
+       "LocalAdmins": {"Results": [{"ObjectIdentifier": "S-1-5-21-ACME-1105", "ObjectType": "User"}]},
+       "Sessions": {"Results": [{"UserSID": "S-1-5-21-ACME-1107", "ComputerSID": "S-1-5-21-ACME-1301"}]},
+       "Aces": []},
+      {"ObjectIdentifier": "S-1-5-21-ACME-1302", "Properties": {"name": "DC01.ACME.TEST", "highvalue": true},
+       "LocalAdmins": {"Results": [{"ObjectIdentifier": "S-1-5-21-ACME-1203", "ObjectType": "Group"}]},
+       "AllowedToAct": {"Results": [{"ObjectIdentifier": "S-1-5-21-ACME-1105", "ObjectType": "User"}]},
+       "Sessions": {"Results": []}, "Aces": []}
+    ]
+  }
+}

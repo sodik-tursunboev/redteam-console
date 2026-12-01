@@ -1,0 +1,11 @@
+{
+  "commandline": "ffuf -u http://web.acme.test/FUZZ -w common.txt -of json",
+  "time": "2026-11-27T10:00:00Z",
+  "results": [
+    {"input": {"FUZZ": "admin"}, "status": 200, "length": 1543, "words": 210, "lines": 48, "url": "http://web.acme.test/admin", "host": "web.acme.test"},
+    {"input": {"FUZZ": ".git/config"}, "status": 200, "length": 92, "words": 5, "lines": 4, "url": "http://web.acme.test/.git/config", "host": "web.acme.test"},
+    {"input": {"FUZZ": "login"}, "status": 200, "length": 2210, "words": 330, "lines": 70, "url": "http://web.acme.test/login", "host": "web.acme.test"},
+    {"input": {"FUZZ": "backup"}, "status": 403, "length": 278, "words": 20, "lines": 10, "url": "http://web.acme.test/backup", "host": "web.acme.test"},
+    {"input": {"FUZZ": "api"}, "status": 301, "length": 0, "words": 0, "lines": 0, "url": "http://web.acme.test/api", "host": "web.acme.test"}
+  ]
+}
