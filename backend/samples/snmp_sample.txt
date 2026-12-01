@@ -1,0 +1,2 @@
+10.10.10.30 [public] Linux dc02 5.4.0-80-generic x86_64
+10.10.10.31 [private] HP LaserJet 400 Printer

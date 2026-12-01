@@ -395,3 +395,104 @@ def parse_gowitness(data: str) -> list[dict]:
         out.append({"name": rec.get("filename") or url, "host": host,
                     "kind": "screenshot", "notes": rec.get("title")})
     return out
+
+
+# --- Wave C: enumeration tools (all produce findings) -------------------
+
+_NIKTO_INTERESTING = ("admin", "backup", "config", ".git", "traversal",
+                      "injection", "default", "upload", "phpinfo", "shell")
+
+
+def parse_nikto(data: str) -> list[dict]:
+    """nikto -Format json output -> findings."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    host = o.get("host")
+    out = []
+    for v in o.get("vulnerabilities", []):
+        msg = v.get("msg") or ""
+        sev = "medium" if any(w in msg.lower() for w in _NIKTO_INTERESTING) else "info"
+        out.append({"name": msg[:120], "severity": sev, "host": host,
+                    "matched_at": v.get("url"), "template": v.get("id")})
+    return out
+
+
+def parse_enum4linux(data: str) -> list[dict]:
+    """enum4linux-ng JSON -> SMB/AD findings (null session, shares, users)."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    host = o.get("target")
+    out = []
+    if (o.get("smb") or {}).get("null_session"):
+        out.append({"name": "SMB null session allowed", "severity": "high", "host": host,
+                    "matched_at": "anonymous SMB bind", "template": None})
+    for name, info in (o.get("shares") or {}).items():
+        access = (info or {}).get("access", "")
+        if "NO ACCESS" in access.upper():
+            continue
+        out.append({"name": f"SMB share: {name} [{access}]",
+                    "severity": "high" if "WRITE" in access.upper() else "medium",
+                    "host": host, "matched_at": name, "template": None})
+    users = o.get("users") or {}
+    if users:
+        names = [(u or {}).get("username") for u in users.values()]
+        out.append({"name": f"{len(users)} domain users enumerated", "severity": "info", "host": host,
+                    "matched_at": ", ".join(n for n in names if n)[:200], "template": None})
+    return out
+
+
+_TLS_SEV = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low", "WARN": "low"}
+
+
+def parse_testssl(data: str) -> list[dict]:
+    """testssl.sh JSON -> TLS findings (OK/INFO rows dropped)."""
+    try:
+        arr = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for r in arr if isinstance(arr, list) else []:
+        sev = _TLS_SEV.get((r.get("severity") or "").upper())
+        if not sev:
+            continue
+        out.append({"name": r.get("finding") or r.get("id"), "severity": sev,
+                    "host": r.get("ip"), "matched_at": r.get("id"), "template": r.get("id")})
+    return out
+
+
+_SMB_SHARE = re.compile(r"^\s+(?P<share>\S+)\s+(?P<perm>READ, WRITE|READ ONLY|READ|WRITE|NO ACCESS)")
+
+
+def parse_smbmap(data: str) -> list[dict]:
+    """smbmap -H output -> share findings (readable/writable shares)."""
+    out, host = [], None
+    for line in data.splitlines():
+        ip = re.search(r"IP:\s*(\S+?):", line)
+        if ip:
+            host = ip.group(1)
+        m = _SMB_SHARE.match(line)
+        if m and m.group("perm") != "NO ACCESS":
+            perm = m.group("perm")
+            out.append({"name": f"SMB share: {m.group('share')} [{perm}]",
+                        "severity": "high" if "WRITE" in perm else "medium",
+                        "host": host, "matched_at": m.group("share"), "template": None})
+    return out
+
+
+_SNMP = re.compile(r"^(?P<ip>\S+)\s+\[(?P<comm>[^\]]+)\]\s*(?P<rest>.*)$")
+
+
+def parse_snmp(data: str) -> list[dict]:
+    """onesixtyone / snmp sweep output -> findings (accepted community strings)."""
+    out = []
+    for line in data.splitlines():
+        m = _SNMP.match(line.strip())
+        if m:
+            out.append({"name": f"SNMP community '{m.group('comm')}' accepted", "severity": "high",
+                        "host": m.group("ip"), "matched_at": m.group("rest")[:160] or "SNMP responded",
+                        "template": None})
+    return out

@@ -66,13 +66,13 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | Tool | What it is | Style | Produces | Risk | Status |
 |---|---|---|---|---|---|
 | nuclei | templated vuln checks | wrap | findings | READ | ✅ |
+| nikto | web server issues | wrap | findings | READ | ✅ |
+| enum4linux-ng | SMB/AD enumeration | wrap | findings | READ | ✅ |
+| testssl | TLS configuration | wrap | findings | READ | ✅ |
+| smbmap | share permissions | wrap | findings | READ | ✅ |
+| snmp (onesixtyone) | SNMP enumeration | wrap | findings | READ | ✅ |
 | nmap NSE | script scan | wrap | findings | READ | ⬜ |
-| nikto | web server issues | wrap | findings | READ | ⬜ |
-| enum4linux-ng | SMB/AD enumeration | wrap | shares/users/findings | READ | ⬜ |
-| snmpwalk / onesixtyone | SNMP enumeration | wrap | findings | READ | ⬜ |
-| sslscan / testssl.sh | TLS configuration | wrap | findings | READ | ⬜ |
 | ssh-audit | SSH configuration | wrap | findings | READ | ⬜ |
-| smbmap | share permissions | wrap | shares/findings | READ | ⬜ |
 
 ## Phase 3 — Web application  (READ / WRITE)
 
@@ -191,7 +191,7 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 
 - **Wave A — finish current & harden** (S): verify Persist live; add `vulnerabilities` + `loot` tables; git repo + `.gitignore` + CI.
 - **Wave B — recon breadth** (M): httpx, masscan, subfinder, dnsx, whatweb, gowitness (screenshots → loot). ✅ **done**
-- **Wave C — enumeration** (M): nikto, enum4linux-ng, sslscan/testssl, smbmap, snmp.
+- **Wave C — enumeration** (M): nikto, enum4linux-ng, testssl, smbmap, snmp. ✅ **done**
 - **Wave D — web app** (L): feroxbuster, OpenAPI import, arjun, wpscan, dalfox, sqlmap (sample-first), Burp/ZAP import.
 - **Wave E — vuln management** (M): Nessus/OpenVAS import → `vulnerabilities`; searchsploit/CVE enrichment; CVSS roll-up; MITRE ATT&CK tags.
 - **Wave F — creds & AD depth** (L): kerbrute, impacket (GetUserSPNs/GetNPUsers/secretsdump ingest), hashcat potfile ingest, Responder ingest, ldapdomaindump, BloodHound CE, PingCastle; more ADCS ESC types.

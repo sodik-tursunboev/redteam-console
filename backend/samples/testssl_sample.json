@@ -1,0 +1,7 @@
+[
+  {"id": "SSLv3", "ip": "10.10.10.7", "severity": "HIGH", "finding": "SSLv3 is offered (deprecated protocol)"},
+  {"id": "TLS1", "ip": "10.10.10.7", "severity": "MEDIUM", "finding": "TLS 1.0 is offered"},
+  {"id": "cert_expiration", "ip": "10.10.10.7", "severity": "HIGH", "finding": "Certificate expired 42 days ago"},
+  {"id": "cipher_RC4", "ip": "10.10.10.7", "severity": "LOW", "finding": "RC4 ciphers offered"},
+  {"id": "BREACH", "ip": "10.10.10.7", "severity": "OK", "finding": "not vulnerable"}
+]

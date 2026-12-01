@@ -1,0 +1,9 @@
+{
+  "host": "10.10.10.5", "port": "80",
+  "vulnerabilities": [
+    {"id": "999103", "method": "GET", "url": "/", "msg": "The anti-clickjacking X-Frame-Options header is not present."},
+    {"id": "999967", "method": "GET", "url": "/admin/", "msg": "Admin login page/section found."},
+    {"id": "000577", "method": "GET", "url": "/backup/", "msg": "Directory indexing found; backup files may be exposed."},
+    {"id": "000330", "method": "GET", "url": "/phpinfo.php", "msg": "Output from the phpinfo() function was found."}
+  ]
+}
