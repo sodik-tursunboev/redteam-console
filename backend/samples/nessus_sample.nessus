@@ -1,0 +1,24 @@
+<?xml version="1.0" ?>
+<NessusClientData_v2>
+  <Report name="ACME external scan">
+    <ReportHost name="10.10.10.5">
+      <ReportItem port="22" svc_name="ssh" protocol="tcp" severity="4" pluginID="121010" pluginName="OpenSSH &lt; 9.8 regreSSHion RCE">
+        <cve>CVE-2024-6387</cve>
+        <cvss3_base_score>8.1</cvss3_base_score>
+        <risk_factor>High</risk_factor>
+      </ReportItem>
+      <ReportItem port="80" svc_name="www" protocol="tcp" severity="2" pluginID="112233" pluginName="HTTP TRACE / TRACK Methods Allowed">
+        <cvss_base_score>5.0</cvss_base_score>
+        <risk_factor>Medium</risk_factor>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="19506" pluginName="Nessus Scan Information"/>
+    </ReportHost>
+    <ReportHost name="10.10.10.12">
+      <ReportItem port="445" svc_name="cifs" protocol="tcp" severity="4" pluginID="57608" pluginName="Zerologon - Netlogon Elevation of Privilege">
+        <cve>CVE-2020-1472</cve>
+        <cvss3_base_score>10.0</cvss3_base_score>
+        <risk_factor>Critical</risk_factor>
+      </ReportItem>
+    </ReportHost>
+  </Report>
+</NessusClientData_v2>

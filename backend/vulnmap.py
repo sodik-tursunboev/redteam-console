@@ -7,6 +7,9 @@ stand-in for searchsploit / an NVD feed.
 """
 from __future__ import annotations
 
+import db
+import parsers
+
 # (product, version) -> known CVE. Versions match the shipped nmap sample so the
 # demo shows hits; extend freely.
 KNOWN = [
@@ -36,3 +39,13 @@ def correlate(services: list[dict]) -> list[dict]:
                 "service": f"{s.get('port')}/{s.get('proto')} {s.get('product')} {s.get('version')}".strip(),
             })
     return out
+
+
+def ingest_nessus(conn, eid: int, text: str) -> dict:
+    """Import a Nessus .nessus scan into the vulnerabilities table."""
+    vulns = parsers.parse_nessus(text)
+    for v in vulns:
+        db.add_vulnerability(conn, eid, v)
+    conn.commit()
+    db.add_event(conn, eid, "INFO", f"Nessus import: {len(vulns)} vulnerabilities")
+    return {"vulns_added": len(vulns)}
