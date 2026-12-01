@@ -1,0 +1,12 @@
+{
+  "site": [
+    {"@name": "http://web.acme.test", "alerts": [
+      {"name": "Cross Site Scripting (Reflected)", "riskdesc": "High (Medium)",
+       "instances": [{"uri": "http://web.acme.test/search?q=test"}], "desc": "Reflected XSS."},
+      {"name": "Absence of Anti-CSRF Tokens", "riskdesc": "Medium (Low)",
+       "instances": [{"uri": "http://web.acme.test/profile"}], "desc": "No CSRF token."},
+      {"name": "Server Leaks Version Information", "riskdesc": "Low (Medium)",
+       "instances": [{"uri": "http://web.acme.test/"}], "desc": "Server header."}
+    ]}
+  ]
+}

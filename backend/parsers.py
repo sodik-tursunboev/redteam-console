@@ -587,3 +587,64 @@ def parse_dalfox(data: str) -> list[dict]:
                     "severity": sev, "host": urlparse(poc).hostname,
                     "matched_at": poc, "template": o.get("cwe") or "XSS"})
     return out
+
+
+_HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
+
+
+def parse_openapi(data: str) -> list[dict]:
+    """OpenAPI 3.x / Swagger 2.0 JSON -> endpoint dicts (method, path, auth, params)."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    global_sec = bool(o.get("security"))
+    out = []
+    for path, item in (o.get("paths") or {}).items():
+        if not isinstance(item, dict):
+            continue
+        for method, op in item.items():
+            if method.lower() not in _HTTP_METHODS or not isinstance(op, dict):
+                continue
+            params = [p.get("name") for p in (op.get("parameters") or []) if p.get("name")]
+            for ct in ((op.get("requestBody") or {}).get("content") or {}).values():   # OpenAPI 3 body
+                params += list(((ct.get("schema") or {}).get("properties") or {}).keys())
+            auth = ("security" in op and bool(op.get("security"))) or (global_sec and "security" not in op)
+            out.append({"method": method.upper(), "path": path, "auth": auth,
+                        "params": [p for p in params if p], "source": "openapi"})
+    return out
+
+
+def parse_arjun(data: str) -> list[dict]:
+    """arjun JSON (url -> {params, method}) -> endpoint dicts with discovered params."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for url, info in (o.items() if isinstance(o, dict) else []):
+        if not isinstance(info, dict):
+            continue
+        out.append({"method": (info.get("method") or "GET").upper(), "path": url, "auth": False,
+                    "params": info.get("params") or [], "source": "arjun"})
+    return out
+
+
+_ZAP_SEV = {"high": "high", "medium": "medium", "low": "low", "informational": "info", "info": "info"}
+
+
+def parse_zap(data: str) -> list[dict]:
+    """OWASP ZAP (or Burp) JSON report -> findings."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for site in (o.get("site") or []):
+        host = site.get("@name") or site.get("name")
+        for a in (site.get("alerts") or []):
+            risk = (a.get("riskdesc") or "info").split()[0].lower()
+            inst = a.get("instances") or []
+            out.append({"name": a.get("name") or a.get("alert"), "severity": _ZAP_SEV.get(risk, "info"),
+                        "host": host, "matched_at": (inst[0].get("uri") if inst else None), "template": "ZAP"})
+    return out

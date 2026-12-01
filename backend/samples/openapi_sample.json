@@ -1,0 +1,20 @@
+{
+  "openapi": "3.0.0",
+  "info": {"title": "ACME API", "version": "1.0"},
+  "security": [{"bearer": []}],
+  "paths": {
+    "/login": {
+      "post": {
+        "security": [],
+        "requestBody": {"content": {"application/json": {"schema": {"properties": {"username": {}, "password": {}}}}}}
+      }
+    },
+    "/users/{id}": {
+      "get": {"parameters": [{"name": "id", "in": "path"}]},
+      "delete": {"parameters": [{"name": "id", "in": "path"}]}
+    },
+    "/orders": {
+      "get": {"parameters": [{"name": "status", "in": "query"}, {"name": "page", "in": "query"}]}
+    }
+  }
+}

@@ -64,6 +64,14 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
     loot_html = (f'<table><tr><th>artefact</th><th>host</th><th>kind</th><th>sha256</th></tr>{loot_rows}</table>'
                  if ws.get("loot") else "<p><i>None.</i></p>")
 
+    ep_rows = "".join(
+        f'<tr><td class="mono">{e(ep.get("method") or "")}</td><td class="mono">{e(ep.get("path") or "")}</td>'
+        f'<td>{"auth" if ep.get("auth") else "—"}</td><td class="mono">{e(", ".join(ep.get("params") or []))}</td>'
+        f'<td>{e(ep.get("source") or "")}</td></tr>'
+        for ep in ws.get("endpoints", []))
+    endpoints_html = (f'<table><tr><th>method</th><th>path</th><th>auth</th><th>params</th><th>source</th></tr>'
+                      f'{ep_rows}</table>' if ws.get("endpoints") else "<p><i>None.</i></p>")
+
     cred_rows = "".join(
         f'<tr><td class="mono">{e(((c.get("domain") + chr(92)) if c.get("domain") else "") + c["username"])}</td>'
         f'<td>{e(c.get("host") or "")}</td><td>{e(c.get("protocol") or "")}</td>'
@@ -139,6 +147,8 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
 {vulns_html}
 <h2>Loot</h2>
 {loot_html}
+<h2>Web endpoints</h2>
+{endpoints_html}
 <h2>Validated credentials</h2>
 <p class="muted">Passwords are never stored — only which account authenticates where.</p>
 {creds_html}

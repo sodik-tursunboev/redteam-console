@@ -114,6 +114,7 @@ async function select(id) {
         </optgroup>
         <optgroup label="Web app">
           <option value="feroxbuster">feroxbuster</option><option value="wpscan">wpscan</option>
+          <option value="arjun">arjun (params)</option>
           <option value="sqlmap">sqlmap ⚠ write</option><option value="dalfox">dalfox ⚠ write</option>
         </optgroup>
         <optgroup label="Foothold">
@@ -148,6 +149,10 @@ async function select(id) {
       <button class="primary" style="max-width:80px" onclick="logLoot()">Log</button>
     </div>
     <div id="loot" class="muted">log captured artefacts (files, screenshots, dumps)</div>
+    <h2>Web endpoints <span class="pill">web</span>
+      <button style="width:auto;float:right" onclick="ingestWeb('zap')">Import ZAP ↓</button>
+      <button style="width:auto;float:right;margin-right:6px" onclick="ingestWeb('openapi')">Import OpenAPI ↓</button></h2>
+    <div id="endpoints" class="muted">import an OpenAPI spec (→ endpoints) or run arjun; Import ZAP adds its alerts to findings</div>
     <h2>AD graph <span class="pill">priv-esc / lateral</span>
       <button style="width:auto;float:right" onclick="ingestCertipy()">Load ADCS ↓</button>
       <button style="width:auto;float:right;margin-right:6px" onclick="ingestSample()">Load sample AD ↓</button></h2>
@@ -206,6 +211,17 @@ async function ingest(kind) {
 }
 const ingestSample = () => ingest("bloodhound");
 const ingestCertipy = () => ingest("certipy");
+
+async function ingestWeb(kind) {
+  const msg = document.getElementById("runmsg");
+  try {
+    const r = await api(`/engagements/${active}/ingest`, {
+      method: "POST", headers: {"content-type": "application/json"},
+      body: JSON.stringify({kind, source: "sample"})});
+    msg.innerHTML = `<div class="muted">✓ ${kind === "openapi" ? r.endpoints_added + " endpoints imported" : r.findings_added + " findings imported"}</div>`;
+  } catch (e) { msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+  refresh();
+}
 
 async function logPersist() {
   const mechanism = document.getElementById("p_mech").value.trim();
@@ -308,6 +324,13 @@ async function refresh() {
        ${w.loot.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.host||'')}</td><td>${esc(l.kind||'')}</td>
          <td class="muted">${esc(l.created_at||'')}</td></tr>`).join("")}</table>`
     : `<div class="muted">log captured artefacts (files, screenshots, dumps)</div>`;
+  const ed = document.getElementById("endpoints");
+  if (ed) ed.innerHTML = w.endpoints && w.endpoints.length
+    ? `<table><tr><th>method</th><th>path</th><th>auth</th><th>params</th><th>src</th></tr>
+       ${w.endpoints.map(ep=>`<tr><td class="sev ${ep.method==='DELETE'||ep.method==='PUT'?'high':'low'}">${esc(ep.method)}</td>
+         <td>${esc(ep.path)}</td><td>${ep.auth?'🔒':'—'}</td><td class="muted">${esc((ep.params||[]).join(', '))}</td>
+         <td>${esc(ep.source||'')}</td></tr>`).join("")}</table>`
+    : `<div class="muted">import an OpenAPI spec (→ endpoints) or run arjun</div>`;
   const pd = document.getElementById("paths");
   if (pd) pd.innerHTML = ap.paths && ap.paths.length
     ? ap.paths.map(pp=>`<div class="ev BLOCKED">${pp.path.map((x,i)=>i%2===0?`<b>${esc(x)}</b>`:`<span class="muted"> ─${esc(x)}→ </span>`).join("")} <small>(${pp.length} hops)</small></div>`).join("")

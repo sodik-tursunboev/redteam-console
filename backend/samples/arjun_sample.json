@@ -1,0 +1,4 @@
+{
+  "http://web.acme.test/search": {"params": ["q", "debug", "admin"], "method": "GET"},
+  "http://web.acme.test/api/export": {"params": ["format", "internal"], "method": "POST"}
+}

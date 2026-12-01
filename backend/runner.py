@@ -115,6 +115,9 @@ TOOLS = {
     "dalfox":  {"bin": "dalfox", "argv": lambda c: ["dalfox", "url", c.target, "--format", "jsonl"],
                 "read": "stdout", "phase": "web", "risk": "WRITE", "parse": parsers.parse_dalfox,
                 "sample": "dalfox_sample.jsonl", "kind": "findings"},
+    "arjun":   {"bin": "arjun", "argv": lambda c: ["arjun", "-u", c.target, "-oJ", "/dev/stdout"],
+                "read": "stdout", "phase": "web", "parse": parsers.parse_arjun,
+                "sample": "arjun_sample.json", "kind": "endpoints"},
     "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold",
                 "parse": parsers.parse_netexec,      "sample": "netexec_sample.txt", "kind": "creds"},
 }
@@ -249,6 +252,10 @@ def run_tool(conn, eng: dict, tool: str, target: str,
         for it in parsed:
             db.add_loot(conn, eng["id"], it["name"], it.get("host"), it.get("kind"), None, it.get("notes"))
         summary = f"{len(parsed)} loot items"
+    elif spec["kind"] == "endpoints":
+        for ep in parsed:
+            db.upsert_endpoint(conn, eng["id"], ep)
+        summary = f"{len(parsed)} endpoints"
     else:
         for f in parsed:
             db.add_finding(conn, eng["id"], tool, f)
