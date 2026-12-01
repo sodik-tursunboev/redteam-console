@@ -1,0 +1,358 @@
+"""SQLite workspace store. One engagement -> many hosts/services/findings/events.
+
+Stdlib sqlite3 only, no ORM. The data model IS the product (every tool writes
+here), so it's worth keeping explicit.
+# ponytail: plain sqlite3; reach for SQLAlchemy only if the schema outgrows this.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS engagements(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT '[]',            -- JSON array of scope entries
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS hosts(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  address TEXT NOT NULL,
+  hostnames TEXT NOT NULL DEFAULT '[]',
+  UNIQUE(engagement_id, address)
+);
+CREATE TABLE IF NOT EXISTS services(
+  id INTEGER PRIMARY KEY,
+  host_id INTEGER NOT NULL REFERENCES hosts(id),
+  port INTEGER NOT NULL,
+  proto TEXT NOT NULL,
+  service TEXT, product TEXT, version TEXT,
+  UNIQUE(host_id, port, proto)
+);
+CREATE TABLE IF NOT EXISTS findings(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  tool TEXT NOT NULL,
+  name TEXT, severity TEXT, host TEXT, detail TEXT, template TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  kind TEXT NOT NULL,                          -- RUN | BLOCKED | INFO
+  message TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Validated credentials. By design there is NO password column: we record
+-- which user works where, never the secret itself.
+CREATE TABLE IF NOT EXISTS credentials(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  username TEXT NOT NULL,
+  domain TEXT,
+  host TEXT NOT NULL,
+  protocol TEXT,
+  admin INTEGER NOT NULL DEFAULT 0,
+  tool TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(engagement_id, username, domain, host, protocol)
+);
+-- AD / identity graph (ingested from SharpHound). Edges keyed by node name.
+CREATE TABLE IF NOT EXISTS graph_nodes(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  ntype TEXT NOT NULL,                         -- User | Group | Computer | Domain | ...
+  name TEXT NOT NULL,
+  sid TEXT,
+  high_value INTEGER NOT NULL DEFAULT 0,
+  owned INTEGER NOT NULL DEFAULT 0,            -- set from validated credentials
+  props TEXT NOT NULL DEFAULT '{}',
+  UNIQUE(engagement_id, name)
+);
+CREATE TABLE IF NOT EXISTS graph_edges(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  src TEXT NOT NULL, dst TEXT NOT NULL, etype TEXT NOT NULL,
+  UNIQUE(engagement_id, src, dst, etype)
+);
+-- Known-CVE matches for discovered services (from the correlator).
+CREATE TABLE IF NOT EXISTS vulnerabilities(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  cve TEXT NOT NULL,
+  cvss REAL,
+  title TEXT,
+  host TEXT,
+  service TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(engagement_id, cve, host)
+);
+-- Loot: captured artefacts (files, screenshots, dumps). Logged by the operator;
+-- no secret material is stored here, only a name/hash/reference.
+CREATE TABLE IF NOT EXISTS loot(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  name TEXT NOT NULL, host TEXT, kind TEXT, sha256 TEXT, notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Persistence cleanup register: a logbook of anything the operator PLACED on a
+-- target during an authorised test, so it is tracked and removed afterwards.
+-- The console never touches a target here — entries are logged by hand.
+CREATE TABLE IF NOT EXISTS persistence(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  host TEXT,
+  mechanism TEXT NOT NULL,            -- operator's own label for what was placed
+  identifier TEXT,                    -- name/path so it can be found at cleanup
+  notes TEXT,
+  status TEXT NOT NULL DEFAULT 'PLANTED' CHECK (status IN ('PLANTED','REMOVED')),
+  planted_at TEXT NOT NULL DEFAULT (datetime('now')),
+  removed_at TEXT
+);
+"""
+
+
+def connect(path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+# --- engagements ---------------------------------------------------------
+
+def create_engagement(conn, name: str, scope: list[str]) -> int:
+    cur = conn.execute(
+        "INSERT INTO engagements(name, scope) VALUES (?, ?)",
+        (name, json.dumps(scope)),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def list_engagements(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM engagements ORDER BY id DESC").fetchall()
+    return [_eng(r) for r in rows]
+
+
+def get_engagement(conn, eid: int) -> dict | None:
+    r = conn.execute("SELECT * FROM engagements WHERE id = ?", (eid,)).fetchone()
+    return _eng(r) if r else None
+
+
+def _eng(r) -> dict:
+    return {"id": r["id"], "name": r["name"], "scope": json.loads(r["scope"]),
+            "created_at": r["created_at"]}
+
+
+# --- writes from the runner ---------------------------------------------
+
+def upsert_host(conn, eid: int, address: str, hostnames: list[str]) -> int:
+    r = conn.execute(
+        """INSERT INTO hosts(engagement_id, address, hostnames) VALUES (?, ?, ?)
+           ON CONFLICT(engagement_id, address)
+           DO UPDATE SET hostnames = excluded.hostnames
+           RETURNING id""",
+        (eid, address, json.dumps(hostnames)),
+    ).fetchone()
+    return r["id"]
+
+
+def upsert_service(conn, host_id: int, s: dict) -> None:
+    conn.execute(
+        """INSERT INTO services(host_id, port, proto, service, product, version)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(host_id, port, proto)
+           DO UPDATE SET service=excluded.service, product=excluded.product,
+                         version=excluded.version""",
+        (host_id, s["port"], s["proto"], s.get("service"), s.get("product"), s.get("version")),
+    )
+
+
+def add_finding(conn, eid: int, tool: str, f: dict) -> None:
+    conn.execute(
+        """INSERT INTO findings(engagement_id, tool, name, severity, host, detail, template)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (eid, tool, f.get("name"), f.get("severity"), f.get("host"),
+         f.get("matched_at"), f.get("template")),
+    )
+
+
+def add_credential(conn, eid: int, c: dict, tool: str) -> None:
+    """Store a VALIDATED credential. Never pass or store the password here."""
+    conn.execute(
+        """INSERT INTO credentials(engagement_id, username, domain, host, protocol, admin, tool)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(engagement_id, username, domain, host, protocol)
+           DO UPDATE SET admin = excluded.admin, tool = excluded.tool""",
+        (eid, c["user"], c.get("domain"), c.get("host"), c.get("protocol"),
+         1 if c.get("admin") else 0, tool),
+    )
+
+
+def add_event(conn, eid: int, kind: str, message: str) -> None:
+    conn.execute("INSERT INTO events(engagement_id, kind, message) VALUES (?, ?, ?)",
+                 (eid, kind, message))
+    conn.commit()
+
+
+# --- AD graph ------------------------------------------------------------
+
+def upsert_graph_node(conn, eid: int, n: dict) -> None:
+    conn.execute(
+        """INSERT INTO graph_nodes(engagement_id, ntype, name, sid, high_value, props)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(engagement_id, name) DO UPDATE SET
+             ntype=excluded.ntype, sid=excluded.sid,
+             high_value=excluded.high_value, props=excluded.props""",
+        (eid, n["ntype"], n["name"], n.get("sid"),
+         1 if n.get("high_value") else 0, json.dumps(n.get("props") or {})),
+    )
+
+
+def add_graph_edge(conn, eid: int, src: str, dst: str, etype: str) -> None:
+    conn.execute(
+        """INSERT INTO graph_edges(engagement_id, src, dst, etype) VALUES (?, ?, ?, ?)
+           ON CONFLICT(engagement_id, src, dst, etype) DO NOTHING""",
+        (eid, src, dst, etype),
+    )
+
+
+def link_owned_from_creds(conn, eid: int) -> None:
+    """Mark graph User nodes as owned when a validated credential matches them.
+
+    This is the cross-phase link: creds proven in Foothold become attack-path
+    start points in the AD graph.
+    """
+    for r in conn.execute("SELECT DISTINCT username, domain FROM credentials WHERE engagement_id=?", (eid,)):
+        user = (r["username"] or "").upper()
+        full = f"{user}@{(r['domain'] or '').upper()}"
+        conn.execute(
+            "UPDATE graph_nodes SET owned=1 WHERE engagement_id=? AND ntype='User' "
+            "AND (upper(name)=? OR upper(name) LIKE ?)",
+            (eid, full, user + "@%"))
+
+
+def get_graph_counts(conn, eid: int) -> dict:
+    n = conn.execute(
+        "SELECT count(*) c, coalesce(sum(owned),0) o, coalesce(sum(high_value),0) h "
+        "FROM graph_nodes WHERE engagement_id=?", (eid,)).fetchone()
+    e = conn.execute("SELECT count(*) c FROM graph_edges WHERE engagement_id=?", (eid,)).fetchone()
+    return {"nodes": n["c"], "edges": e["c"], "owned": n["o"], "high_value": n["h"]}
+
+
+def get_graph_edges(conn, eid: int) -> list[tuple[str, str, str]]:
+    return [(r["src"], r["dst"], r["etype"])
+            for r in conn.execute("SELECT src, dst, etype FROM graph_edges WHERE engagement_id=?", (eid,))]
+
+
+def get_graph_names(conn, eid: int, flag: str) -> list[str]:
+    assert flag in ("owned", "high_value")  # not user input — guards the f-string
+    return [r["name"] for r in conn.execute(
+        f"SELECT name FROM graph_nodes WHERE engagement_id=? AND {flag}=1 ORDER BY name", (eid,))]
+
+
+def get_graph(conn, eid: int) -> dict:
+    """Full graph for visualization: nodes (with flags) + edges."""
+    nodes = [dict(r) for r in conn.execute(
+        "SELECT name, ntype, high_value, owned FROM graph_nodes WHERE engagement_id=?", (eid,))]
+    edges = [dict(r) for r in conn.execute(
+        "SELECT src, dst, etype FROM graph_edges WHERE engagement_id=?", (eid,))]
+    return {"nodes": nodes, "edges": edges}
+
+
+# --- persistence cleanup register ---------------------------------------
+
+def add_persistence(conn, eid: int, host: str | None, mechanism: str,
+                    identifier: str | None, notes: str | None) -> int:
+    cur = conn.execute(
+        "INSERT INTO persistence(engagement_id, host, mechanism, identifier, notes) "
+        "VALUES (?, ?, ?, ?, ?)", (eid, host, mechanism, identifier, notes))
+    add_event(conn, eid, "INFO", f"persistence logged: {mechanism} on {host or 'n/a'} — PLANTED (needs cleanup)")
+    conn.commit()
+    return cur.lastrowid
+
+
+def mark_persistence_removed(conn, eid: int, pid: int) -> bool:
+    cur = conn.execute(
+        "UPDATE persistence SET status='REMOVED', removed_at=datetime('now') "
+        "WHERE id=? AND engagement_id=? AND status='PLANTED'", (pid, eid))
+    if cur.rowcount:
+        add_event(conn, eid, "INFO", f"persistence #{pid} marked REMOVED")
+        conn.commit()
+    return bool(cur.rowcount)
+
+
+def get_persistence(conn, eid: int) -> dict:
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, host, mechanism, identifier, notes, status, planted_at, removed_at "
+        "FROM persistence WHERE engagement_id=? ORDER BY (status='REMOVED'), id DESC", (eid,))]
+    outstanding = sum(1 for r in rows if r["status"] == "PLANTED")
+    return {"items": rows, "outstanding": outstanding}
+
+
+# --- reads for the UI ----------------------------------------------------
+
+def get_workspace(conn, eid: int) -> dict:
+    hosts = []
+    for h in conn.execute("SELECT * FROM hosts WHERE engagement_id=? ORDER BY address", (eid,)):
+        svcs = conn.execute(
+            "SELECT port, proto, service, product, version FROM services WHERE host_id=? ORDER BY port",
+            (h["id"],)).fetchall()
+        hosts.append({
+            "address": h["address"],
+            "hostnames": json.loads(h["hostnames"]),
+            "services": [dict(s) for s in svcs],
+        })
+    findings = [dict(r) for r in conn.execute(
+        "SELECT tool, name, severity, host, detail, template FROM findings "
+        "WHERE engagement_id=? ORDER BY "
+        "  CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 "
+        "                WHEN 'low' THEN 3 WHEN 'info' THEN 4 ELSE 5 END, id DESC",
+        (eid,))]
+    creds = [dict(r) for r in conn.execute(
+        "SELECT username, domain, host, protocol, admin, tool FROM credentials "
+        "WHERE engagement_id=? ORDER BY admin DESC, username", (eid,))]
+    vulns = [dict(r) for r in conn.execute(
+        "SELECT cve, cvss, title, host, service FROM vulnerabilities "
+        "WHERE engagement_id=? ORDER BY cvss DESC NULLS LAST, cve", (eid,))]
+    loot = [dict(r) for r in conn.execute(
+        "SELECT name, host, kind, sha256, notes, created_at FROM loot "
+        "WHERE engagement_id=? ORDER BY id DESC", (eid,))]
+    return {"hosts": hosts, "findings": findings, "credentials": creds,
+            "vulnerabilities": vulns, "loot": loot}
+
+
+def get_services(conn, eid: int) -> list[dict]:
+    """Flat services with their host, for CVE correlation."""
+    return [dict(r) for r in conn.execute(
+        "SELECT h.address AS host, s.port, s.proto, s.service, s.product, s.version "
+        "FROM services s JOIN hosts h ON h.id = s.host_id WHERE h.engagement_id=?", (eid,))]
+
+
+def add_vulnerability(conn, eid: int, v: dict) -> None:
+    conn.execute(
+        """INSERT INTO vulnerabilities(engagement_id, cve, cvss, title, host, service)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(engagement_id, cve, host)
+           DO UPDATE SET cvss=excluded.cvss, title=excluded.title, service=excluded.service""",
+        (eid, v["cve"], v.get("cvss"), v.get("title"), v.get("host"), v.get("service")))
+
+
+def add_loot(conn, eid: int, name: str, host: str | None, kind: str | None,
+             sha256: str | None, notes: str | None) -> int:
+    cur = conn.execute(
+        "INSERT INTO loot(engagement_id, name, host, kind, sha256, notes) VALUES (?, ?, ?, ?, ?, ?)",
+        (eid, name, host, kind, sha256, notes))
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_timeline(conn, eid: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT kind, message, created_at FROM events WHERE engagement_id=? ORDER BY id DESC",
+        (eid,))
+    return [dict(r) for r in rows]

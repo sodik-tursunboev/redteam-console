@@ -1,0 +1,5 @@
+SMB         10.10.10.12     445    DC01             [*] Windows Server 2019 Build 17763 x64 (name:DC01) (domain:acme.test) (signing:True) (SMBv1:False)
+SMB         10.10.10.12     445    DC01             [+] acme.test\alice:Password1! (Pwn3d!)
+SMB         10.10.10.12     445    DC01             [-] acme.test\bob:Spring2026! STATUS_LOGON_FAILURE
+SMB         10.10.10.12     445    DC01             [+] acme.test\svc-web:Welcome1
+SMB         10.10.10.5      445    WEB01            [+] acme.test\svc-web:Welcome1

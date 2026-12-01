@@ -1,0 +1,17 @@
+{
+  "Certificate Authorities": [
+    {"CA Name": "ACME-CA", "DNS Name": "dc01.acme.test"}
+  ],
+  "Certificate Templates": [
+    {
+      "Template Name": "ACME-WebServer",
+      "Enabled": true,
+      "Client Authentication": true,
+      "Enrollee Supplies Subject": true,
+      "Enrollment Rights": ["ACME.TEST\\Help Desk"],
+      "Vulnerabilities": {
+        "ESC1": "Enrollee supplies subject and template allows client authentication; 'ACME.TEST\\Help Desk' can enroll and request a certificate as any principal."
+      }
+    }
+  ]
+}

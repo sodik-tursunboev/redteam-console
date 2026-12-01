@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# local databases (never commit engagement data)
+*.db
+*.sqlite
+backend/redteam.db
+
+# envs / editors / os
+.venv/
+venv/
+env/
+.idea/
+.vscode/
+.DS_Store
+*.log

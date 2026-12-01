@@ -1,0 +1,202 @@
+"""FastAPI wiring for the recon slice. Run: uvicorn app:app --reload (from backend/)."""
+from __future__ import annotations
+
+import datetime
+import os
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import adgraph
+import db
+import report
+import runner
+import vulnmap
+
+SAMPLES = os.path.join(os.path.dirname(__file__), "samples")
+
+DB_PATH = os.environ.get("RTC_DB", os.path.join(os.path.dirname(__file__), "redteam.db"))
+WEBDIR = os.path.join(os.path.dirname(__file__), "..", "web")
+WEB = os.path.join(WEBDIR, "index.html")
+
+app = FastAPI(title="Red-Team Console")
+conn = db.connect(DB_PATH)
+app.mount("/web", StaticFiles(directory=WEBDIR), name="web")   # serves vendored cytoscape.min.js
+
+
+class NewEngagement(BaseModel):
+    name: str
+    scope: list[str] = []
+
+
+class RunReq(BaseModel):
+    tool: str
+    target: str
+    use_sample: bool = False
+    wordlist: str | None = None
+    creds: str | None = None        # user:pass per line, tested then discarded (never stored)
+    protocol: str | None = None     # netexec protocol: smb/winrm/ssh/ldap/mssql
+
+
+class IngestReq(BaseModel):
+    kind: str = "bloodhound"        # "bloodhound" (SharpHound) or "certipy" (ADCS)
+    source: str | None = None       # "sample" to load the bundled data
+    json: str | None = None         # raw JSON content
+
+
+class PersistenceReq(BaseModel):
+    mechanism: str                  # operator's label for what was placed
+    host: str | None = None
+    identifier: str | None = None
+    notes: str | None = None
+
+
+class LootReq(BaseModel):
+    name: str
+    host: str | None = None
+    kind: str | None = None
+    notes: str | None = None
+
+
+@app.get("/")
+def index():
+    return FileResponse(WEB)
+
+
+@app.post("/api/engagements")
+def new_engagement(body: NewEngagement):
+    eid = db.create_engagement(conn, body.name, body.scope)
+    db.add_event(conn, eid, "INFO", f"engagement created with {len(body.scope)} scope entries")
+    return db.get_engagement(conn, eid)
+
+
+@app.get("/api/engagements")
+def engagements():
+    return db.list_engagements(conn)
+
+
+@app.get("/api/engagements/{eid}")
+def engagement(eid: int):
+    e = db.get_engagement(conn, eid)
+    if not e:
+        raise HTTPException(404, "no such engagement")
+    return e
+
+
+@app.post("/api/engagements/{eid}/run")
+def run(eid: int, body: RunReq):
+    e = db.get_engagement(conn, eid)
+    if not e:
+        raise HTTPException(404, "no such engagement")
+    try:
+        return runner.run_tool(conn, e, body.tool, body.target, body.use_sample,
+                               body.wordlist, body.creds, body.protocol)
+    except runner.OutOfScope as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/engagements/{eid}/workspace")
+def workspace(eid: int):
+    return db.get_workspace(conn, eid)
+
+
+@app.get("/api/engagements/{eid}/timeline")
+def timeline(eid: int):
+    return db.get_timeline(conn, eid)
+
+
+_SAMPLE_FILE = {"bloodhound": "sharphound_sample.json", "certipy": "certipy_sample.json"}
+
+
+@app.post("/api/engagements/{eid}/ingest")
+def ingest_ad(eid: int, body: IngestReq):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    if body.kind not in _SAMPLE_FILE:
+        raise HTTPException(400, f"unknown kind: {body.kind}")
+    if body.source == "sample":
+        with open(os.path.join(SAMPLES, _SAMPLE_FILE[body.kind]), encoding="utf-8") as f:
+            text = f.read()
+    elif body.json:
+        text = body.json
+    else:
+        raise HTTPException(400, "provide source='sample' or json=<content>")
+    return adgraph.ingest_certipy(conn, eid, text) if body.kind == "certipy" \
+        else adgraph.ingest(conn, eid, text)
+
+
+@app.get("/api/engagements/{eid}/graph")
+def graph(eid: int):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    return db.get_graph(conn, eid)
+
+
+@app.get("/api/engagements/{eid}/attack-paths")
+def attack_paths(eid: int):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    return {"paths": adgraph.attack_paths(conn, eid), "graph": db.get_graph_counts(conn, eid)}
+
+
+@app.get("/api/engagements/{eid}/persistence")
+def persistence(eid: int):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    return db.get_persistence(conn, eid)
+
+
+@app.post("/api/engagements/{eid}/persistence")
+def log_persistence(eid: int, body: PersistenceReq):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    if not body.mechanism.strip():
+        raise HTTPException(400, "mechanism is required")
+    pid = db.add_persistence(conn, eid, body.host, body.mechanism, body.identifier, body.notes)
+    return {"id": pid, **db.get_persistence(conn, eid)}
+
+
+@app.post("/api/engagements/{eid}/persistence/{pid}/removed")
+def persistence_removed(eid: int, pid: int):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    if not db.mark_persistence_removed(conn, eid, pid):
+        raise HTTPException(404, "no such planted item")
+    return db.get_persistence(conn, eid)
+
+
+@app.post("/api/engagements/{eid}/correlate")
+def correlate(eid: int):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    vulns = vulnmap.correlate(db.get_services(conn, eid))
+    for v in vulns:
+        db.add_vulnerability(conn, eid, v)
+    conn.commit()
+    db.add_event(conn, eid, "INFO", f"CVE correlation: {len(vulns)} known vulnerabilities matched")
+    return {"matched": len(vulns), "vulnerabilities": db.get_workspace(conn, eid)["vulnerabilities"]}
+
+
+@app.post("/api/engagements/{eid}/loot")
+def log_loot(eid: int, body: LootReq):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    if not body.name.strip():
+        raise HTTPException(400, "name is required")
+    db.add_loot(conn, eid, body.name, body.host, body.kind, None, body.notes)
+    db.add_event(conn, eid, "INFO", f"loot logged: {body.name}")
+    return db.get_workspace(conn, eid)
+
+
+@app.get("/api/engagements/{eid}/report", response_class=HTMLResponse)
+def engagement_report(eid: int):
+    e = db.get_engagement(conn, eid)
+    if not e:
+        raise HTTPException(404, "no such engagement")
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    return report.render_html(e, db.get_workspace(conn, eid), db.get_timeline(conn, eid), now,
+                              adgraph.attack_paths(conn, eid), db.get_persistence(conn, eid))
