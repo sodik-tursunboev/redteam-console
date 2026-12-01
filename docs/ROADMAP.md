@@ -165,8 +165,8 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 | Area | Task | Status |
 |---|---|---|
 | Data | `vulnerabilities`, `loot`, `endpoints` done; `osint` entity table pending | 🔶 |
-| Report | executive summary + CVSS risk roll-up + ATT&CK coverage done; PDF/DOCX/JSON export pending | 🔶 |
-| Evidence | content hashing + tamper-evident audit chain (from the LOGICBREAKER threat model) | ⬜ |
+| Report | exec summary + CVSS roll-up + ATT&CK coverage + JSON/CSV export done; PDF/DOCX pending | 🔶 |
+| Evidence | tamper-evident timeline hash chain + `/verify` done; per-artefact content hashing pending | 🔶 |
 | AuthZ | platform login, RBAC, multi-user, per-engagement membership | ⬜ |
 | Scope | CIDR expansion, exclusions, approval workflow for WRITE tools | 🔶 (gate + WRITE approval done; CIDR expansion/exclusions pending) |
 | UI | migrate the single-file UI to React + a real graph view (filters, pivoting) | ⬜ |
@@ -197,7 +197,7 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 - **Wave E — vuln management** (M): Nessus import → `vulnerabilities`; CVSS risk roll-up; executive summary; MITRE ATT&CK coverage. ✅ **done**
 - **Wave F — creds & AD depth** (L): kerbrute, GetUserSPNs/GetNPUsers, secretsdump + Responder (identity only), ldapdomaindump, PingCastle, hashcat potfile. ✅ **done** — BloodHound CE API and hydra are optional extras.
 - **Wave G — cloud & container** (M): ScoutSuite, Prowler (→ findings), trivy (→ vulnerabilities). ✅ **done** (grype optional).
-- **Wave H — reporting & platform** (L): PDF/DOCX/JSON export, evidence hashing + audit chain, RBAC/multi-user, React migration, lab compose.
+- **Wave H — reporting & platform** (L): JSON/CSV export + tamper-evident audit chain (`/verify`). 🔶 **partial** — PDF/DOCX export, RBAC/multi-user, React migration, lab compose remain.
 - **Wave I — post-ex orchestration** (M): Metasploit RPC loot/session ingest, linpeas/winpeas ingest, C2 session tracking (document only).
 
 **Recommended start:** Wave A (lock in what exists + version control), then Wave B.

@@ -96,7 +96,10 @@ async function select(id) {
   const e = await api("/engagements/" + id);
   document.getElementById("detail").innerHTML = `
     <h2>${esc(e.name)} <span class="pill">#${e.id}</span>
-      <button style="width:auto;float:right" onclick="window.open('/api/engagements/${e.id}/report','_blank')">Report ↗</button></h2>
+      <button style="width:auto;float:right" onclick="window.open('/api/engagements/${e.id}/report','_blank')">Report ↗</button>
+      <button style="width:auto;float:right;margin-right:6px" onclick="window.open('/api/engagements/${e.id}/export.json','_blank')">JSON ↓</button>
+      <button style="width:auto;float:right;margin-right:6px" onclick="window.open('/api/engagements/${e.id}/findings.csv','_blank')">CSV ↓</button>
+      <button style="width:auto;float:right;margin-right:6px" onclick="verifyLog(${e.id})">Verify log</button></h2>
     <div class="muted" style="margin-bottom:12px">scope: ${e.scope.map(esc).join(", ") || "—"}</div>
     <div class="row">
       <select id="tool" style="max-width:150px">
@@ -265,6 +268,15 @@ async function logPersist() {
 async function markRemoved(pid) {
   await api(`/engagements/${active}/persistence/${pid}/removed`, {method: "POST"}).catch(() => {});
   refresh();
+}
+async function verifyLog(id) {
+  const msg = document.getElementById("runmsg");
+  try {
+    const v = await api(`/engagements/${id}/verify`);
+    msg.innerHTML = v.ok
+      ? `<div class="muted">✓ timeline VERIFIED — ${v.length} events, head ${esc((v.head || "").slice(0, 16))}…</div>`
+      : `<div class="err">✗ timeline BROKEN at event ${v.broken_at} — the log was altered</div>`;
+  } catch (e) { msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
 }
 async function correlate() {
   try {

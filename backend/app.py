@@ -1,11 +1,13 @@
 """FastAPI wiring for the recon slice. Run: uvicorn app:app --reload (from backend/)."""
 from __future__ import annotations
 
+import csv
 import datetime
+import io
 import os
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -218,6 +220,41 @@ def attack_coverage(eid: int):
                                               db.get_graph_edges(conn, eid), db.get_persistence(conn, eid))}
 
 
+@app.get("/api/engagements/{eid}/verify")
+def verify(eid: int):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    return db.verify_timeline(conn, eid)
+
+
+@app.get("/api/engagements/{eid}/export.json")
+def export_json(eid: int):
+    e = db.get_engagement(conn, eid)
+    if not e:
+        raise HTTPException(404, "no such engagement")
+    ws = db.get_workspace(conn, eid)
+    persist = db.get_persistence(conn, eid)
+    return {
+        "engagement": e, "workspace": ws, "attack_paths": adgraph.attack_paths(conn, eid),
+        "persistence": persist, "endpoints": ws.get("endpoints", []),
+        "techniques": attack_map.observed(ws, db.get_graph_edges(conn, eid), persist),
+        "timeline": db.get_timeline(conn, eid), "audit": db.verify_timeline(conn, eid),
+    }
+
+
+@app.get("/api/engagements/{eid}/findings.csv")
+def export_csv(eid: int):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["severity", "finding", "tool", "host", "detail"])
+    for f in db.get_workspace(conn, eid)["findings"]:
+        w.writerow([f.get("severity"), f.get("name"), f.get("tool"), f.get("host"), f.get("detail")])
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=findings.csv"})
+
+
 @app.get("/api/engagements/{eid}/report", response_class=HTMLResponse)
 def engagement_report(eid: int):
     e = db.get_engagement(conn, eid)
@@ -228,4 +265,5 @@ def engagement_report(eid: int):
     persist = db.get_persistence(conn, eid)
     techniques = attack_map.observed(ws, db.get_graph_edges(conn, eid), persist)
     return report.render_html(e, ws, db.get_timeline(conn, eid), now,
-                              adgraph.attack_paths(conn, eid), persist, techniques)
+                              adgraph.attack_paths(conn, eid), persist, techniques,
+                              db.verify_timeline(conn, eid))
