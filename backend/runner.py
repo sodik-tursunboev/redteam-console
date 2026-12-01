@@ -120,6 +120,16 @@ TOOLS = {
                 "sample": "arjun_sample.json", "kind": "endpoints"},
     "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold",
                 "parse": parsers.parse_netexec,      "sample": "netexec_sample.txt", "kind": "creds"},
+    # Wave F: credential / AD-depth. kerbrute spray is WRITE (lockout risk).
+    "kerbrute": {"bin": "kerbrute", "argv": lambda c: ["kerbrute", "passwordspray", "-d", c.target, "users.txt", "Spring2026!"],
+                 "read": "stdout", "phase": "foothold", "risk": "WRITE", "parse": parsers.parse_kerbrute,
+                 "sample": "kerbrute_sample.txt", "kind": "creds"},
+    "getuserspns": {"bin": "GetUserSPNs.py", "argv": lambda c: ["GetUserSPNs.py", "-request", "-dc-host", c.target],
+                    "read": "stdout", "phase": "foothold", "parse": parsers.parse_getuserspns,
+                    "sample": "getuserspns_sample.txt", "kind": "findings"},
+    "getnpusers": {"bin": "GetNPUsers.py", "argv": lambda c: ["GetNPUsers.py", "-request", "-dc-host", c.target],
+                   "read": "stdout", "phase": "foothold", "parse": parsers.parse_getnpusers,
+                   "sample": "getnpusers_sample.txt", "kind": "findings"},
 }
 
 

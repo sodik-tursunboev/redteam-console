@@ -1,0 +1,11 @@
+    __             __               __
+   / /_____  _____/ /_  _______  __/ /____
+  / //_/ _ \/ ___/ __ \/ ___/ / / / __/ _ \
+ / ,< /  __/ /  / /_/ / /  / /_/ / /_/  __/
+
+2026/12/01 10:00:01 >  Using KDC(s):
+2026/12/01 10:00:01 >  	dc01.acme.test:88
+2026/12/01 10:00:02 >  [+] VALID LOGIN:	 acme.test\svc-web:Summer2024!
+2026/12/01 10:00:02 >  [+] VALID LOGIN:	 acme.test\jdoe:Welcome1
+2026/12/01 10:00:03 >  [+] VALID USERNAME:	 bob@acme.test
+2026/12/01 10:00:03 >  Done! Tested 500 logins

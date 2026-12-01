@@ -1,0 +1,7 @@
+ServicePrincipalName          Name     MemberOf                   PasswordLastSet
+----------------------------  -------  -------------------------  --------------------------
+MSSQLSvc/sql.acme.test:1433   svc-sql  CN=Service Accounts        2023-01-15 09:12:00
+HTTP/web01.acme.test          svc-web  CN=Service Accounts        2022-11-02 14:03:00
+
+$krb5tgs$23$*svc-sql$ACME.TEST$MSSQLSvc/sql.acme.test*$a1b2c3d4e5f60718293a4b5c6d7e8f90$deadbeefcafe0000111122223333444455556666
+$krb5tgs$23$*svc-web$ACME.TEST$HTTP/web01.acme.test*$00112233445566778899aabbccddeeff$0f1e2d3c4b5a69780f1e2d3c4b5a6978abcdef01

@@ -678,3 +678,84 @@ def parse_zap(data: str) -> list[dict]:
             out.append({"name": a.get("name") or a.get("alert"), "severity": _ZAP_SEV.get(risk, "info"),
                         "host": host, "matched_at": (inst[0].get("uri") if inst else None), "template": "ZAP"})
     return out
+
+
+# --- Wave F: credential / AD-depth tools --------------------------------
+# IMPORTANT: none of these capture a password or hash. They record identities
+# only — which account was found/validated/captured — never the secret itself.
+
+_KERB_LOGIN = re.compile(r"VALID LOGIN:\s*(?:(?P<domain>[^\\/]+)[\\/])?(?P<user>[^:\s]+):")
+
+
+def parse_kerbrute(data: str) -> list[dict]:
+    """kerbrute output -> credentials for VALID LOGIN lines (password NOT stored)."""
+    out = []
+    for line in data.splitlines():
+        m = _KERB_LOGIN.search(line)
+        if m:
+            out.append({"protocol": "kerberos", "host": m.group("domain") or "",
+                        "domain": m.group("domain"), "user": m.group("user").strip(),
+                        "admin": False, "valid": True})
+    return out
+
+
+_SPN_HASH = re.compile(r"\$krb5tgs\$\d+\$\*(?P<user>[^$*]+)\$(?P<domain>[^$]+)\$")
+
+
+def parse_getuserspns(data: str) -> list[dict]:
+    """impacket GetUserSPNs output -> Kerberoastable findings (TGS hash NOT stored)."""
+    out, seen = [], set()
+    for line in data.splitlines():
+        m = _SPN_HASH.search(line)
+        if m and m.group("user") not in seen:
+            seen.add(m.group("user"))
+            out.append({"name": f"Kerberoastable: {m.group('user')}@{m.group('domain')}", "severity": "high",
+                        "host": None, "matched_at": "TGS ticket captured — crack offline", "template": "T1558.003"})
+    return out
+
+
+_ASREP_HASH = re.compile(r"\$krb5asrep\$\d+\$(?P<user>[^@]+)@(?P<domain>[^:]+):")
+
+
+def parse_getnpusers(data: str) -> list[dict]:
+    """impacket GetNPUsers output -> AS-REP roastable findings (hash NOT stored)."""
+    out, seen = [], set()
+    for line in data.splitlines():
+        m = _ASREP_HASH.search(line)
+        if m and m.group("user") not in seen:
+            seen.add(m.group("user"))
+            out.append({"name": f"AS-REP roastable: {m.group('user')}@{m.group('domain')}", "severity": "high",
+                        "host": None, "matched_at": "no Kerberos pre-auth — crack offline", "template": "T1558.004"})
+    return out
+
+
+# domain\user:rid:lmhash:nthash:::  — the two 32-hex hashes are matched but NEVER captured
+_SECRETSDUMP = re.compile(r"^(?:(?P<domain>[^\\/:]+)[\\/])?(?P<user>[^:]+):(?P<rid>\d+):[0-9a-fA-F]{32}:[0-9a-fA-F]{32}:::")
+
+
+def parse_secretsdump(data: str) -> list[dict]:
+    """impacket secretsdump output -> credentials (identity only; hashes discarded)."""
+    out = []
+    for line in data.splitlines():
+        m = _SECRETSDUMP.match(line.strip())
+        if m:
+            user = m.group("user")
+            out.append({"protocol": "ntlm", "host": m.group("domain") or "", "domain": m.group("domain"),
+                        "user": user, "admin": m.group("rid") == "500" or user.lower() == "administrator",
+                        "valid": True})
+    return out
+
+
+_RESP_USER = re.compile(r"NTLMv2-SSP Username\s*:\s*(?:(?P<domain>[^\\/]+)[\\/])?(?P<user>\S+)", re.I)
+
+
+def parse_responder(data: str) -> list[dict]:
+    """Responder log -> credentials for captured NetNTLM identities (hash NOT stored)."""
+    out, seen = [], set()
+    for line in data.splitlines():
+        m = _RESP_USER.search(line)
+        if m and (m.group("domain"), m.group("user")) not in seen:
+            seen.add((m.group("domain"), m.group("user")))
+            out.append({"protocol": "netntlm", "host": m.group("domain") or "", "domain": m.group("domain"),
+                        "user": m.group("user"), "admin": False, "valid": True})
+    return out
