@@ -112,6 +112,10 @@ async function select(id) {
           <option value="testssl">testssl</option><option value="smbmap">smbmap</option>
           <option value="snmp">snmp</option>
         </optgroup>
+        <optgroup label="Web app">
+          <option value="feroxbuster">feroxbuster</option><option value="wpscan">wpscan</option>
+          <option value="sqlmap">sqlmap ⚠ write</option><option value="dalfox">dalfox ⚠ write</option>
+        </optgroup>
         <optgroup label="Foothold">
           <option value="netexec">netexec (creds)</option>
         </optgroup>
@@ -119,6 +123,8 @@ async function select(id) {
       <input id="target" placeholder="target (in scope), e.g. 10.10.10.5 or http://web.acme.test">
       <label class="muted" style="display:flex;align-items:center;gap:4px;white-space:nowrap">
         <input type="checkbox" id="sample" style="width:auto" checked> sample</label>
+      <label class="muted" style="display:flex;align-items:center;gap:4px;white-space:nowrap" title="required for a live write/active test (sqlmap, dalfox)">
+        <input type="checkbox" id="approve" style="width:auto"> approve write</label>
       <button class="primary" style="max-width:90px" onclick="runTool()">Run</button>
     </div>
     <div class="row">
@@ -173,6 +179,7 @@ async function runTool() {
     wordlist: document.getElementById("wordlist").value.trim() || null,
     creds: document.getElementById("creds").value.trim() || null,
     protocol: document.getElementById("proto").value || null,
+    approved: document.getElementById("approve").checked,
   };
   const msg = document.getElementById("runmsg");
   try {

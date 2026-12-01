@@ -1,0 +1,12 @@
+{
+  "target_url": "http://blog.acme.test/",
+  "version": {"number": "5.8", "vulnerabilities": [
+    {"title": "WordPress 5.8 - Stored XSS via Post Slugs", "references": {"cve": ["CVE-2021-39200"]}}
+  ]},
+  "plugins": {
+    "contact-form-7": {"version": {"number": "5.3.1"}, "vulnerabilities": [
+      {"title": "Contact Form 7 - Unrestricted File Upload", "references": {"cve": ["CVE-2020-35489"]}}
+    ]}
+  },
+  "users": {"admin": {}, "editor": {}}
+}
