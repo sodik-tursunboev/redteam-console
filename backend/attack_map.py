@@ -33,6 +33,14 @@ _EDGE = {
 }
 
 
+# credential source tool -> technique
+_CRED_TOOL = {
+    "secretsdump": ("Credential Access", "T1003", "OS Credential Dumping"),
+    "responder": ("Credential Access", "T1557.001", "LLMNR/NBT-NS Poisoning and SMB Relay"),
+    "kerbrute": ("Credential Access", "T1110.003", "Brute Force: Password Spraying"),
+}
+
+
 def observed(workspace: dict, edges, persistence: dict | None = None) -> list[dict]:
     """Return observed techniques: [{tactic, id, name, count}], sorted by id."""
     hits: dict[str, dict] = {}
@@ -48,6 +56,11 @@ def observed(workspace: dict, edges, persistence: dict | None = None) -> list[di
             if key in nm:
                 bump(tech)
                 break
+
+    for c in workspace.get("credentials", []):
+        tech = _CRED_TOOL.get(c.get("tool"))
+        if tech:
+            bump(tech)
 
     if any((loot.get("kind") == "screenshot") for loot in workspace.get("loot", [])):
         bump(("Collection", "T1113", "Screen Capture"))

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 import adgraph
 import attack_map
+import credimport
 import db
 import report
 import runner
@@ -116,10 +117,12 @@ def timeline(eid: int):
 
 _SAMPLE_FILE = {"bloodhound": "sharphound_sample.json", "certipy": "certipy_sample.json",
                 "openapi": "openapi_sample.json", "zap": "zap_sample.json",
-                "nessus": "nessus_sample.nessus"}
+                "nessus": "nessus_sample.nessus", "secretsdump": "secretsdump_sample.txt",
+                "responder": "responder_sample.txt"}
 _INGEST = {"certipy": adgraph.ingest_certipy, "openapi": webimport.ingest_openapi,
            "zap": webimport.ingest_zap, "bloodhound": adgraph.ingest,
-           "nessus": vulnmap.ingest_nessus}
+           "nessus": vulnmap.ingest_nessus, "secretsdump": credimport.ingest_secretsdump,
+           "responder": credimport.ingest_responder}
 
 
 @app.post("/api/engagements/{eid}/ingest")

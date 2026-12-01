@@ -101,13 +101,12 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | Tool | What it is | Style | Produces | Risk | Status |
 |---|---|---|---|---|---|
 | netexec | credential validation (SMB/WinRM/SSH/LDAP/MSSQL) | wrap | credentials | WRITE | ✅ |
-| kerbrute | AD user enum + spray | wrap | users/credentials | WRITE | ⬜ |
-| hydra | service login testing | wrap (sample-first) | credentials | WRITE | ⬜ |
-| impacket GetUserSPNs | Kerberoast (request tickets) | wrap | roastable accounts | READ | ⬜ |
-| impacket GetNPUsers | AS-REP roast | wrap | roastable accounts | READ | ⬜ |
-| impacket secretsdump | dump hashes (ingest result) | ingest | credentials *(identity only, no secret stored)* | INGEST | ⬜ |
-| hashcat / john potfile | offline crack results | ingest | credentials *(cracked = user, not password)* | INGEST | ⬜ |
-| Responder log | captured auth (ingest log) | ingest | credentials *(identity only)* | INGEST | ⬜ |
+| kerbrute | AD password spray | wrap | credentials | WRITE (approval) | ✅ |
+| impacket GetUserSPNs | Kerberoast (request tickets) | wrap | roastable findings | READ | ✅ |
+| impacket GetNPUsers | AS-REP roast | wrap | roastable findings | READ | ✅ |
+| impacket secretsdump | NTDS/SAM dump | ingest | credentials *(identity only, no hash)* | INGEST | ✅ |
+| Responder log | captured NetNTLM | ingest | credentials *(identity only, no hash)* | INGEST | ✅ |
+| hydra / hashcat potfile | service login / crack results | wrap/ingest | credentials | WRITE/INGEST | ⬜ |
 
 ## Phase 6 — AD / identity (Priv-esc / Lateral)  (INGEST)
 
@@ -194,7 +193,7 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 - **Wave C — enumeration** (M): nikto, enum4linux-ng, testssl, smbmap, snmp. ✅ **done**
 - **Wave D — web app** (L): feroxbuster, wpscan, sqlmap, dalfox + **WRITE-approval workflow**; OpenAPI import, arjun, Burp/ZAP import, `endpoints` object. ✅ **done**
 - **Wave E — vuln management** (M): Nessus import → `vulnerabilities`; CVSS risk roll-up; executive summary; MITRE ATT&CK coverage. ✅ **done**
-- **Wave F — creds & AD depth** (L): kerbrute, impacket (GetUserSPNs/GetNPUsers/secretsdump ingest), hashcat potfile ingest, Responder ingest, ldapdomaindump, BloodHound CE, PingCastle; more ADCS ESC types.
+- **Wave F — creds & AD depth** (L): kerbrute, GetUserSPNs/GetNPUsers, secretsdump + Responder ingest (identity only). 🔶 **partial** — hashcat potfile, ldapdomaindump, BloodHound CE, PingCastle remain.
 - **Wave G — cloud & container** (M): ScoutSuite, Prowler, trivy/grype → `vulnerabilities`.
 - **Wave H — reporting & platform** (L): PDF/DOCX/JSON export, evidence hashing + audit chain, RBAC/multi-user, React migration, lab compose.
 - **Wave I — post-ex orchestration** (M): Metasploit RPC loot/session ingest, linpeas/winpeas ingest, C2 session tracking (document only).

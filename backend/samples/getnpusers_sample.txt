@@ -1,0 +1,5 @@
+Name    MemberOf  PasswordLastSet             DoesNotRequirePreAuth
+------  --------  --------------------------  ---------------------
+mlopez            2021-06-01 08:00:00         True
+
+$krb5asrep$23$mlopez@ACME.TEST:1122334455667788990011aabbccddee$ffeeddccbbaa99887766554433221100aabbccddeeff00112233445566778899
