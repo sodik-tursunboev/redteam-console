@@ -1,0 +1,12 @@
+{
+  "Results": [
+    {"Target": "acme/web:latest (debian 11.7)", "Class": "os-pkgs", "Type": "debian", "Vulnerabilities": [
+      {"VulnerabilityID": "CVE-2023-4911", "PkgName": "glibc", "InstalledVersion": "2.31-13",
+       "Severity": "HIGH", "Title": "glibc: Looney Tunables local privilege escalation",
+       "CVSS": {"nvd": {"V3Score": 7.8}}},
+      {"VulnerabilityID": "CVE-2022-37434", "PkgName": "zlib", "InstalledVersion": "1:1.2.11.dfsg-2",
+       "Severity": "CRITICAL", "Title": "zlib: heap-based buffer over-read in inflate",
+       "CVSS": {"nvd": {"V3Score": 9.8}}}
+    ]}
+  ]
+}

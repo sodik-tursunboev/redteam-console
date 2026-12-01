@@ -1,0 +1,8 @@
+[
+  {"Status": "FAIL", "Severity": "critical", "CheckTitle": "S3 bucket is publicly accessible",
+   "ServiceName": "s3", "ResourceId": "acme-public-logs", "CheckID": "s3_bucket_public_access_block"},
+  {"Status": "FAIL", "Severity": "high", "CheckTitle": "Security group allows 0.0.0.0/0 to port 22",
+   "ServiceName": "ec2", "ResourceId": "sg-0123456789", "CheckID": "ec2_securitygroup_allow_ingress_from_internet_to_port_22"},
+  {"Status": "PASS", "Severity": "medium", "CheckTitle": "CloudTrail is enabled in all regions",
+   "ServiceName": "cloudtrail", "ResourceId": "acme-trail", "CheckID": "cloudtrail_multi_region_enabled"}
+]

@@ -812,3 +812,78 @@ def parse_hashcat_potfile(data: str) -> list[dict]:
         return []
     return [{"name": f"{n} password hash(es) cracked offline", "severity": "high", "host": None,
              "matched_at": "hashcat potfile (plaintext not stored)", "template": "T1110.002"}]
+
+
+# --- Wave G: cloud & container ------------------------------------------
+
+_CLOUD_LEVEL = {"danger": "high", "warning": "medium", "info": "info"}
+
+
+def parse_scoutsuite(data: str) -> list[dict]:
+    """ScoutSuite results -> cloud posture findings (only rules with flagged resources)."""
+    s = data.strip()
+    if s.startswith("scoutsuite_results"):              # real output wraps JSON as JS
+        s = s.split("=", 1)[1].strip().rstrip(";")
+    try:
+        o = json.loads(s)
+    except json.JSONDecodeError:
+        return []
+    provider = o.get("provider_code") or o.get("provider") or "cloud"
+    out = []
+    for svc, sdata in (o.get("services") or {}).items():
+        for rid, r in (sdata.get("findings") or {}).items():
+            n = r.get("flagged_items") if r.get("flagged_items") is not None else len(r.get("items") or [])
+            if not n:
+                continue
+            out.append({"name": f"{provider}/{svc}: {r.get('description') or rid}",
+                        "severity": _CLOUD_LEVEL.get((r.get("level") or "info").lower(), "info"),
+                        "host": provider, "matched_at": f"{n} resource(s)", "template": rid})
+    return out
+
+
+def parse_prowler(data: str) -> list[dict]:
+    """Prowler JSON -> findings for FAIL checks."""
+    try:
+        arr = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for c in (arr if isinstance(arr, list) else []):
+        if (c.get("Status") or c.get("status_code") or "").upper() not in ("FAIL", "FAILED"):
+            continue
+        sev = (c.get("Severity") or c.get("severity") or "medium").lower()
+        if sev not in ("critical", "high", "medium", "low", "info"):
+            sev = "medium"
+        out.append({"name": f"Prowler: {c.get('CheckTitle') or c.get('check_title')}", "severity": sev,
+                    "host": c.get("ServiceName") or c.get("service_name"),
+                    "matched_at": c.get("ResourceId") or c.get("resource_id"),
+                    "template": c.get("CheckID") or c.get("check_id")})
+    return out
+
+
+_TRIVY_CVSS = {"CRITICAL": 9.8, "HIGH": 7.5, "MEDIUM": 5.0, "LOW": 3.0}
+
+
+def parse_trivy(data: str) -> list[dict]:
+    """Trivy JSON -> vulnerability dicts (image/IaC scan)."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for res in (o.get("Results") or []):
+        target = res.get("Target")
+        for v in (res.get("Vulnerabilities") or []):
+            cve = v.get("VulnerabilityID")
+            if not cve:
+                continue
+            cvss = None
+            for src in (v.get("CVSS") or {}).values():
+                cvss = (src or {}).get("V3Score") or (src or {}).get("V2Score")
+                if cvss:
+                    break
+            if cvss is None:
+                cvss = _TRIVY_CVSS.get((v.get("Severity") or "").upper())
+            out.append({"cve": cve, "cvss": cvss, "title": v.get("Title") or v.get("PkgName"),
+                        "host": target, "service": f"{v.get('PkgName')} {v.get('InstalledVersion', '')}".strip()})
+    return out

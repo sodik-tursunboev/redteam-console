@@ -1,0 +1,15 @@
+{
+  "provider_code": "aws",
+  "services": {
+    "s3": {"findings": {
+      "s3-bucket-world-listing": {"description": "S3 bucket allows public listing", "level": "danger",
+        "flagged_items": 2, "items": ["acme-public-logs", "acme-backups"]}
+    }},
+    "iam": {"findings": {
+      "iam-user-no-mfa": {"description": "IAM user without MFA", "level": "warning",
+        "flagged_items": 3, "items": ["svc-deploy", "admin", "ci-runner"]},
+      "iam-password-policy": {"description": "Strong password policy enforced", "level": "info",
+        "flagged_items": 0, "items": []}
+    }}
+  }
+}
