@@ -1,0 +1,4 @@
+[
+  {"url": "https://web.acme.test", "final_url": "https://web.acme.test/login", "filename": "https-web.acme.test.png", "title": "ACME Corp Portal"},
+  {"url": "http://dev.acme.test", "final_url": "http://dev.acme.test", "filename": "http-dev.acme.test.png", "title": "Dev Environment"}
+]

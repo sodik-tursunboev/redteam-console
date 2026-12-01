@@ -38,6 +38,31 @@ def _ffuf_argv(c):
             "-of", "json", "-o", c.out, "-s"]
 
 
+# Wave B recon tools. Live argv is best-effort; the sample path is the tested one.
+def _masscan_argv(c):
+    return ["masscan", c.target, "-p1-1000", "--rate", "1000", "-oJ", c.out]
+
+
+def _httpx_argv(c):
+    return ["httpx", "-u", c.target, "-json", "-silent"]
+
+
+def _whatweb_argv(c):
+    return ["whatweb", "--log-json=-", c.target]
+
+
+def _subfinder_argv(c):
+    return ["subfinder", "-d", c.target, "-silent"]
+
+
+def _dnsx_argv(c):
+    return ["dnsx", "-silent", "-a", "-resp", "-json", "-d", c.target]
+
+
+def _gowitness_argv(c):
+    return ["gowitness", "scan", "single", "-u", c.target, "--write-jsonl", "--write-jsonl-file", c.out]
+
+
 # read: "stdout" -> parse the process stdout; "file" -> parse a temp file the tool wrote.
 # phase: where the tool sits on the kill chain. kind: how its output is stored.
 TOOLS = {
@@ -48,6 +73,19 @@ TOOLS = {
     "ffuf":    {"bin": "ffuf",   "argv": _ffuf_argv,   "read": "file", "needs_wordlist": True,
                 "phase": "recon",
                 "parse": parsers.parse_ffuf_json,    "sample": "ffuf_sample.json",   "kind": "findings"},
+    "masscan": {"bin": "masscan", "argv": _masscan_argv, "read": "file", "phase": "recon",
+                "parse": parsers.parse_masscan,      "sample": "masscan_sample.json", "kind": "hosts"},
+    "httpx":   {"bin": "httpx",  "argv": _httpx_argv,  "read": "stdout", "phase": "recon",
+                "parse": parsers.parse_httpx,        "sample": "httpx_sample.jsonl", "kind": "findings"},
+    "whatweb": {"bin": "whatweb", "argv": _whatweb_argv, "read": "stdout", "phase": "recon",
+                "parse": parsers.parse_whatweb,      "sample": "whatweb_sample.json", "kind": "findings"},
+    "subfinder": {"bin": "subfinder", "argv": _subfinder_argv, "read": "stdout", "phase": "recon",
+                  "passive": True,  # OSINT — queries public sources, never contacts the target
+                  "parse": parsers.parse_subfinder, "sample": "subfinder_sample.txt", "kind": "hosts"},
+    "dnsx":    {"bin": "dnsx",   "argv": _dnsx_argv,   "read": "stdout", "phase": "recon",
+                "parse": parsers.parse_dnsx,         "sample": "dnsx_sample.jsonl",  "kind": "hosts"},
+    "gowitness": {"bin": "gowitness", "argv": _gowitness_argv, "read": "file", "phase": "recon",
+                  "parse": parsers.parse_gowitness, "sample": "gowitness_sample.json", "kind": "loot"},
     "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold",
                 "parse": parsers.parse_netexec,      "sample": "netexec_sample.txt", "kind": "creds"},
 }
@@ -121,7 +159,9 @@ def run_tool(conn, eng: dict, tool: str, target: str,
     host = _host_of(target)
 
     # --- the gate -------------------------------------------------------
-    if not scope.in_scope(host, eng["scope"]):
+    # Passive/OSINT tools (e.g. subfinder) query public sources and never contact
+    # the target, so they are not scope-gated. Everything else fails closed.
+    if not spec.get("passive") and not scope.in_scope(host, eng["scope"]):
         msg = f"{tool} refused: {host} is out of scope"
         db.add_event(conn, eng["id"], "BLOCKED", msg)
         raise OutOfScope(msg)
@@ -165,6 +205,10 @@ def run_tool(conn, eng: dict, tool: str, target: str,
                 "template": None,
             })
         summary = f"{len(valid)} valid credentials ({admins} admin)"  # no passwords in the summary
+    elif spec["kind"] == "loot":
+        for it in parsed:
+            db.add_loot(conn, eng["id"], it["name"], it.get("host"), it.get("kind"), None, it.get("notes"))
+        summary = f"{len(parsed)} loot items"
     else:
         for f in parsed:
             db.add_finding(conn, eng["id"], tool, f)

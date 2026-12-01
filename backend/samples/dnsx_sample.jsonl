@@ -1,0 +1,3 @@
+{"host":"www.acme.test","a":["10.10.10.5"]}
+{"host":"dev.acme.test","a":["10.10.10.6"]}
+{"host":"vpn.acme.test","a":["10.10.10.7"]}

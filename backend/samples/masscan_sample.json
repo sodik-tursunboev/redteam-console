@@ -1,0 +1,10 @@
+[
+  {"ip": "10.10.10.5", "timestamp": "1764600000", "ports": [
+    {"port": 22, "proto": "tcp", "status": "open"},
+    {"port": 80, "proto": "tcp", "status": "open"},
+    {"port": 443, "proto": "tcp", "status": "open"}
+  ]},
+  {"ip": "10.10.10.20", "timestamp": "1764600001", "ports": [
+    {"port": 445, "proto": "tcp", "status": "open"}
+  ]}
+]

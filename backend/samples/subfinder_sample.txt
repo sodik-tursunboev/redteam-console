@@ -1,0 +1,5 @@
+www.acme.test
+dev.acme.test
+vpn.acme.test
+mail.acme.test
+staging.acme.test

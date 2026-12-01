@@ -1,0 +1,3 @@
+{"url":"https://web.acme.test","input":"web.acme.test","host":"10.10.10.5","port":"443","scheme":"https","status_code":200,"title":"ACME Corp Portal","webserver":"nginx","tech":["Nginx","PHP","Bootstrap"]}
+{"url":"http://dev.acme.test","input":"dev.acme.test","host":"10.10.10.6","port":"80","scheme":"http","status_code":403,"title":"Forbidden","webserver":"Apache","tech":["Apache"]}
+{"url":"https://vpn.acme.test","input":"vpn.acme.test","host":"10.10.10.7","port":"443","scheme":"https","status_code":200,"title":"VPN Login","webserver":"Fortinet","tech":["FortiGate"]}

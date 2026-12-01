@@ -51,12 +51,13 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | Tool | What it is | Style | Produces | Risk | Status |
 |---|---|---|---|---|---|
 | nmap | port/service scan | wrap | hosts/services | READ | ✅ |
-| masscan | fast port sweep | wrap | services | READ | ⬜ |
-| httpx | HTTP probe + title/tech | wrap | web services | READ | ⬜ |
-| subfinder / amass | subdomain enumeration | wrap | hosts (OSINT) | PASSIVE | ⬜ |
-| dnsx | DNS resolve/bruteforce | wrap | hosts | READ | ⬜ |
-| whatweb / Wappalyzer | tech fingerprint | wrap | service tech tags | READ | ⬜ |
-| gowitness / aquatone | screenshot web hosts | wrap | loot (images) | READ | ⬜ |
+| masscan | fast port sweep | wrap | hosts/services | READ | ✅ |
+| httpx | HTTP probe + title/tech | wrap | findings | READ | ✅ |
+| subfinder | subdomain enumeration | wrap | hosts (OSINT) | PASSIVE | ✅ |
+| dnsx | DNS resolve | wrap | hosts | READ | ✅ |
+| whatweb | tech fingerprint | wrap | findings | READ | ✅ |
+| gowitness | screenshot web hosts | wrap | loot | READ | ✅ |
+| amass / theHarvester / Shodan | deeper OSINT | wrap/ingest | hosts/OSINT | PASSIVE | ⬜ |
 | theHarvester | emails/subdomains/names | wrap | OSINT entities | PASSIVE | ⬜ |
 | Shodan / Censys | internet asset data | ingest (API) | hosts/services | PASSIVE | ⬜ |
 
@@ -189,7 +190,7 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 Each wave is a coherent, demoable increment. Rough size: S/M/L.
 
 - **Wave A — finish current & harden** (S): verify Persist live; add `vulnerabilities` + `loot` tables; git repo + `.gitignore` + CI.
-- **Wave B — recon breadth** (M): httpx, masscan, subfinder, dnsx, whatweb, gowitness (screenshots → loot).
+- **Wave B — recon breadth** (M): httpx, masscan, subfinder, dnsx, whatweb, gowitness (screenshots → loot). ✅ **done**
 - **Wave C — enumeration** (M): nikto, enum4linux-ng, sslscan/testssl, smbmap, snmp.
 - **Wave D — web app** (L): feroxbuster, OpenAPI import, arjun, wpscan, dalfox, sqlmap (sample-first), Burp/ZAP import.
 - **Wave E — vuln management** (M): Nessus/OpenVAS import → `vulnerabilities`; searchsploit/CVE enrichment; CVSS roll-up; MITRE ATT&CK tags.
