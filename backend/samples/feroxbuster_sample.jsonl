@@ -1,0 +1,5 @@
+{"type":"response","url":"http://web.acme.test/admin","status":200,"content_length":1543,"word_count":210}
+{"type":"response","url":"http://web.acme.test/.git/HEAD","status":200,"content_length":41,"word_count":2}
+{"type":"response","url":"http://web.acme.test/backup","status":403,"content_length":278,"word_count":20}
+{"type":"response","url":"http://web.acme.test/uploads","status":301,"content_length":0,"word_count":0}
+{"type":"statistics","timeouts":0,"requests":4000,"errors":0}

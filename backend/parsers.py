@@ -496,3 +496,94 @@ def parse_snmp(data: str) -> list[dict]:
                         "host": m.group("ip"), "matched_at": m.group("rest")[:160] or "SNMP responded",
                         "template": None})
     return out
+
+
+# --- Wave D: web application tools --------------------------------------
+
+def parse_feroxbuster(data: str) -> list[dict]:
+    """feroxbuster --json output (JSONL) -> findings (discovered paths)."""
+    out = []
+    for line in data.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            o = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if o.get("type") not in (None, "response"):   # skip statistics lines
+            continue
+        url, status = o.get("url"), o.get("status")
+        if not url:
+            continue
+        out.append({"name": url, "severity": "low" if status in (200, 204, 301, 302, 307, 401, 403) else "info",
+                    "host": urlparse(url).hostname, "matched_at": url,
+                    "template": f"{status} · {o.get('content_length')}b"})
+    return out
+
+
+def parse_wpscan(data: str) -> list[dict]:
+    """wpscan --format json -> findings (core/plugin vulns, enumerated users)."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    host = o.get("target_url") or o.get("target_ip")
+    out = []
+
+    def cves(v):
+        return ", ".join((v.get("references") or {}).get("cve", []))
+
+    for v in (o.get("version") or {}).get("vulnerabilities", []):
+        out.append({"name": f"WordPress core: {v.get('title')}", "severity": "high", "host": host,
+                    "matched_at": cves(v) or "core", "template": None})
+    for pname, pinfo in (o.get("plugins") or {}).items():
+        for v in (pinfo or {}).get("vulnerabilities", []):
+            out.append({"name": f"Plugin {pname}: {v.get('title')}", "severity": "high", "host": host,
+                        "matched_at": cves(v) or pname, "template": None})
+    users = o.get("users") or {}
+    if users:
+        out.append({"name": f"{len(users)} WordPress users enumerated", "severity": "info", "host": host,
+                    "matched_at": ", ".join(users.keys())[:200], "template": None})
+    return out
+
+
+_SQLMAP_PARAM = re.compile(r"Parameter:\s*(?P<param>\S+)\s*\((?P<method>\w+)\)")
+_SQLMAP_TYPE = re.compile(r"^\s*Type:\s*(?P<type>.+)$")
+
+
+def parse_sqlmap(data: str) -> list[dict]:
+    """sqlmap output -> findings (one per injectable parameter)."""
+    out, cur = [], None
+    for line in data.splitlines():
+        m = _SQLMAP_PARAM.search(line)
+        if m:
+            cur = (m.group("param"), m.group("method"))
+            continue
+        t = _SQLMAP_TYPE.match(line)
+        if t and cur:
+            out.append({"name": f"SQL injection: parameter '{cur[0]}' ({cur[1]})", "severity": "high",
+                        "host": None, "matched_at": t.group("type").strip(), "template": "SQLi"})
+            cur = None   # first type per parameter is enough
+    return out
+
+
+def parse_dalfox(data: str) -> list[dict]:
+    """dalfox jsonl output -> XSS findings."""
+    out = []
+    for line in data.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            o = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        sev = (o.get("severity") or "medium").lower()
+        if sev not in ("critical", "high", "medium", "low", "info"):
+            sev = "medium"
+        poc = o.get("poc") or o.get("data") or ""
+        out.append({"name": f"XSS: {o.get('message_str') or o.get('inject_type') or 'reflected'}",
+                    "severity": sev, "host": urlparse(poc).hostname,
+                    "matched_at": poc, "template": o.get("cwe") or "XSS"})
+    return out

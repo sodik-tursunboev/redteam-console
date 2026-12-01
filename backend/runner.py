@@ -102,6 +102,19 @@ TOOLS = {
     "snmp":    {"bin": "onesixtyone", "argv": lambda c: ["onesixtyone", c.target, "public"],
                 "read": "stdout", "phase": "enum", "parse": parsers.parse_snmp,
                 "sample": "snmp_sample.txt", "kind": "findings"},
+    # Wave D: web app. sqlmap/dalfox are WRITE — a live run needs explicit approval.
+    "feroxbuster": {"bin": "feroxbuster", "argv": lambda c: ["feroxbuster", "-u", c.target, "--json", "--silent"],
+                    "read": "stdout", "phase": "web", "parse": parsers.parse_feroxbuster,
+                    "sample": "feroxbuster_sample.jsonl", "kind": "findings"},
+    "wpscan":  {"bin": "wpscan", "argv": lambda c: ["wpscan", "--url", c.target, "--format", "json"],
+                "read": "stdout", "phase": "web", "parse": parsers.parse_wpscan,
+                "sample": "wpscan_sample.json", "kind": "findings"},
+    "sqlmap":  {"bin": "sqlmap", "argv": lambda c: ["sqlmap", "-u", c.target, "--batch"],
+                "read": "stdout", "phase": "web", "risk": "WRITE", "parse": parsers.parse_sqlmap,
+                "sample": "sqlmap_sample.txt", "kind": "findings"},
+    "dalfox":  {"bin": "dalfox", "argv": lambda c: ["dalfox", "url", c.target, "--format", "jsonl"],
+                "read": "stdout", "phase": "web", "risk": "WRITE", "parse": parsers.parse_dalfox,
+                "sample": "dalfox_sample.jsonl", "kind": "findings"},
     "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold",
                 "parse": parsers.parse_netexec,      "sample": "netexec_sample.txt", "kind": "creds"},
 }
@@ -143,6 +156,10 @@ class OutOfScope(Exception):
     pass
 
 
+class NeedsApproval(Exception):
+    """A live write/active test was requested without approval."""
+
+
 def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> tuple[str, str]:
     """Return (raw_output, source). Live binary if present, else the saved sample."""
     if shutil.which(spec["bin"]) is None:
@@ -168,7 +185,7 @@ def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> 
 def run_tool(conn, eng: dict, tool: str, target: str,
              use_sample: bool = False, wordlist: str | None = None,
              creds: str | None = None, protocol: str | None = None,
-             timeout: int = 300) -> dict:
+             approved: bool = False, timeout: int = 300) -> dict:
     if tool not in TOOLS:
         raise ValueError(f"unknown tool: {tool}")
     spec = TOOLS[tool]
@@ -181,6 +198,13 @@ def run_tool(conn, eng: dict, tool: str, target: str,
         msg = f"{tool} refused: {host} is out of scope"
         db.add_event(conn, eng["id"], "BLOCKED", msg)
         raise OutOfScope(msg)
+
+    # --- write approval -------------------------------------------------
+    # A WRITE/active test changes target state. A live run (use_sample=False) must
+    # be explicitly approved; sample mode replays saved output and is always allowed.
+    if spec.get("risk") == "WRITE" and not use_sample and not approved:
+        db.add_event(conn, eng["id"], "INFO", f"{tool} live run blocked — approval required")
+        raise NeedsApproval(f"{tool} is a write/active test; a live run needs approval (sample mode is allowed)")
 
     want_live = not use_sample and shutil.which(spec["bin"]) is not None
     if want_live and spec.get("needs_wordlist") and not wordlist:

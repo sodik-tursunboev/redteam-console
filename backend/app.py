@@ -38,6 +38,7 @@ class RunReq(BaseModel):
     wordlist: str | None = None
     creds: str | None = None        # user:pass per line, tested then discarded (never stored)
     protocol: str | None = None     # netexec protocol: smb/winrm/ssh/ldap/mssql
+    approved: bool = False          # explicit approval for a live WRITE/active test
 
 
 class IngestReq(BaseModel):
@@ -92,9 +93,11 @@ def run(eid: int, body: RunReq):
         raise HTTPException(404, "no such engagement")
     try:
         return runner.run_tool(conn, e, body.tool, body.target, body.use_sample,
-                               body.wordlist, body.creds, body.protocol)
+                               body.wordlist, body.creds, body.protocol, approved=body.approved)
     except runner.OutOfScope as exc:
         raise HTTPException(403, str(exc))
+    except runner.NeedsApproval as exc:
+        raise HTTPException(428, str(exc))   # 428 Precondition Required
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

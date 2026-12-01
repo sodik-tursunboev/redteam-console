@@ -1,0 +1,2 @@
+{"type":"V","inject_type":"inHTML-URL","severity":"High","cwe":"CWE-79","poc":"http://web.acme.test/search?q=<script>alert(1)</script>","message_str":"Reflected XSS in q parameter"}
+{"type":"V","inject_type":"inJS","severity":"Medium","cwe":"CWE-79","poc":"http://web.acme.test/profile?name=\";alert(1)//","message_str":"DOM XSS in name parameter"}
