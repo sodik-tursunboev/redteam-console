@@ -40,9 +40,9 @@ A React front end replaces it once the screens are settled.
 
 ## Safety — read this
 
-- **Only run this against systems you own or have written permission to test**
-  (build a local lab: DVWA, OWASP crAPI, a small Active Directory). Unauthorised
-  scanning is illegal.
+- **Only run this against systems you own or have written permission to test.**
+  A ready-made local lab lives in [`targets/`](targets/README.md) (bundled
+  vulnerable API + Juice Shop + DVWA via Docker). Unauthorised scanning is illegal.
 - Every run is checked against the engagement's scope and **fails closed** — no
   scope, no target, out-of-scope host → refused and logged (`backend/scope.py`).
 - The console **orchestrates existing, legal tools**. It ships no exploits or

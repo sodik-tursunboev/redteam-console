@@ -170,7 +170,7 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 | AuthZ | platform login, RBAC, multi-user, per-engagement membership | ⬜ |
 | Scope | CIDR expansion, exclusions, approval workflow for WRITE tools | 🔶 (gate + WRITE approval done; CIDR expansion/exclusions pending) |
 | UI | migrate the single-file UI to React + a real graph view (filters, pivoting) | ⬜ |
-| Ops | git repo + `.gitignore`, CI running the test suite, Docker compose for a lab (DVWA/crAPI/GOAD) | ⬜ |
+| Ops | git repo + `.gitignore`, CI test suite, and a Docker lab (`targets/`: vulnapi + Juice Shop + DVWA) | ✅ |
 | Scheduler | queue + background workers for long scans | ⬜ |
 
 ---
@@ -197,7 +197,7 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 - **Wave E — vuln management** (M): Nessus import → `vulnerabilities`; CVSS risk roll-up; executive summary; MITRE ATT&CK coverage. ✅ **done**
 - **Wave F — creds & AD depth** (L): kerbrute, GetUserSPNs/GetNPUsers, secretsdump + Responder (identity only), ldapdomaindump, PingCastle, hashcat potfile. ✅ **done** — BloodHound CE API and hydra are optional extras.
 - **Wave G — cloud & container** (M): ScoutSuite, Prowler (→ findings), trivy (→ vulnerabilities). ✅ **done** (grype optional).
-- **Wave H — reporting & platform** (L): JSON/CSV export + tamper-evident audit chain (`/verify`). 🔶 **partial** — PDF/DOCX export, RBAC/multi-user, React migration, lab compose remain.
+- **Wave H — reporting & platform** (L): JSON/CSV export, tamper-evident audit chain (`/verify`), Docker lab (`targets/`). 🔶 **partial** — PDF/DOCX export, RBAC/multi-user, React migration remain.
 - **Wave I — post-ex orchestration** (M): Metasploit RPC loot/session ingest, linpeas/winpeas ingest, C2 session tracking (document only).
 
 **Recommended start:** Wave A (lock in what exists + version control), then Wave B.
