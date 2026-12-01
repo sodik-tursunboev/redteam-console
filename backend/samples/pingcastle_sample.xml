@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<HealthcheckData>
+  <DomainFQDN>acme.test</DomainFQDN>
+  <RiskRules>
+    <HealthcheckRiskRule>
+      <Points>35</Points><Category>PrivilegedAccounts</Category>
+      <RiskId>P-AdminNum</RiskId><Rationale>12 accounts in Domain Admins; expected fewer than 5.</Rationale>
+    </HealthcheckRiskRule>
+    <HealthcheckRiskRule>
+      <Points>20</Points><Category>StaleObjects</Category>
+      <RiskId>S-PwdNotRequired</RiskId><Rationale>3 accounts have PASSWD_NOTREQD set.</Rationale>
+    </HealthcheckRiskRule>
+    <HealthcheckRiskRule>
+      <Points>10</Points><Category>Trusts</Category>
+      <RiskId>T-SIDFiltering</RiskId><Rationale>SID filtering disabled on an external trust.</Rationale>
+    </HealthcheckRiskRule>
+  </RiskRules>
+</HealthcheckData>

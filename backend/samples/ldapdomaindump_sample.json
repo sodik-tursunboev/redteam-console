@@ -1,0 +1,11 @@
+{
+  "domain": "acme.test",
+  "users": [
+    {"sAMAccountName": "administrator", "adminCount": 1, "userAccountControl": 512},
+    {"sAMAccountName": "svc-legacy", "userAccountControl": 544},
+    {"sAMAccountName": "jsmith", "userAccountControl": 66048},
+    {"sAMAccountName": "guest", "userAccountControl": 514}
+  ],
+  "groups": [{"name": "Domain Admins"}, {"name": "IT Admins"}, {"name": "Help Desk"}],
+  "computers": [{"name": "DC01"}, {"name": "WEB01"}]
+}

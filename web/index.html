@@ -145,6 +145,11 @@ async function select(id) {
       <button style="width:auto" onclick="ingestWeb('responder')">Import Responder ↓</button>
       <span class="muted" style="align-self:center">imports record identities only — never hashes/passwords</span>
     </div>
+    <div class="row">
+      <button style="width:auto" onclick="ingestWeb('ldapdomaindump')">Import ldapdomaindump ↓</button>
+      <button style="width:auto" onclick="ingestWeb('pingcastle')">Import PingCastle ↓</button>
+      <button style="width:auto" onclick="ingestWeb('hashcat')">Import hashcat potfile ↓</button>
+    </div>
     <div id="runmsg"></div>
     <div id="work"></div>
     <h2>Vulnerabilities

@@ -19,6 +19,8 @@ _FINDING = [
     ("valid credential", ("Lateral Movement", "T1078", "Valid Accounts")),
     ("adcs", ("Credential Access", "T1649", "Steal or Forge Authentication Certificates")),
     ("rbcd", ("Privilege Escalation", "T1098", "Account Manipulation")),
+    ("cracked offline", ("Credential Access", "T1110.002", "Brute Force: Password Cracking")),
+    ("ldap enum", ("Discovery", "T1087.002", "Account Discovery: Domain Account")),
 ]
 
 # graph edge type -> technique

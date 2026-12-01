@@ -106,7 +106,8 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | impacket GetNPUsers | AS-REP roast | wrap | roastable findings | READ | ✅ |
 | impacket secretsdump | NTDS/SAM dump | ingest | credentials *(identity only, no hash)* | INGEST | ✅ |
 | Responder log | captured NetNTLM | ingest | credentials *(identity only, no hash)* | INGEST | ✅ |
-| hydra / hashcat potfile | service login / crack results | wrap/ingest | credentials | WRITE/INGEST | ⬜ |
+| hashcat potfile | offline crack results (count only, no plaintext) | ingest | finding | INGEST | ✅ |
+| hydra | service login testing | wrap (sample-first) | credentials | WRITE | ⬜ |
 
 ## Phase 6 — AD / identity (Priv-esc / Lateral)  (INGEST)
 
@@ -115,9 +116,9 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | SharpHound ingest | AD collection → graph | ingest | nodes/edges | INGEST | ✅ |
 | Sessions / RBCD / DCSync edges | derived attack edges | parser | edges + findings | INGEST | ✅ |
 | certipy (ADCS ESC) | cert-template abuse | ingest | edges + findings | INGEST | 🔶 (ESC1; add ESC2/4/8) |
-| ldapdomaindump | LDAP dump → users/groups/computers | ingest | graph + findings | INGEST | ⬜ |
+| ldapdomaindump | LDAP dump → enum + risky-account findings | ingest | findings | INGEST | ✅ |
+| PingCastle | AD hygiene report | ingest | findings | INGEST | ✅ |
 | BloodHound CE API | pull graph from BH CE | ingest (API) | nodes/edges | INGEST | ⬜ |
-| PingCastle / PurpleKnight | AD hygiene report | ingest | findings | INGEST | ⬜ |
 | GPO / SYSVOL (gpp) | Group Policy issues (cpassword) | ingest | findings/creds | INGEST | ⬜ |
 
 ## Phase 7 — Network / infrastructure  (INGEST / READ)
@@ -193,7 +194,7 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 - **Wave C — enumeration** (M): nikto, enum4linux-ng, testssl, smbmap, snmp. ✅ **done**
 - **Wave D — web app** (L): feroxbuster, wpscan, sqlmap, dalfox + **WRITE-approval workflow**; OpenAPI import, arjun, Burp/ZAP import, `endpoints` object. ✅ **done**
 - **Wave E — vuln management** (M): Nessus import → `vulnerabilities`; CVSS risk roll-up; executive summary; MITRE ATT&CK coverage. ✅ **done**
-- **Wave F — creds & AD depth** (L): kerbrute, GetUserSPNs/GetNPUsers, secretsdump + Responder ingest (identity only). 🔶 **partial** — hashcat potfile, ldapdomaindump, BloodHound CE, PingCastle remain.
+- **Wave F — creds & AD depth** (L): kerbrute, GetUserSPNs/GetNPUsers, secretsdump + Responder (identity only), ldapdomaindump, PingCastle, hashcat potfile. ✅ **done** — BloodHound CE API and hydra are optional extras.
 - **Wave G — cloud & container** (M): ScoutSuite, Prowler, trivy/grype → `vulnerabilities`.
 - **Wave H — reporting & platform** (L): PDF/DOCX/JSON export, evidence hashing + audit chain, RBAC/multi-user, React migration, lab compose.
 - **Wave I — post-ex orchestration** (M): Metasploit RPC loot/session ingest, linpeas/winpeas ingest, C2 session tracking (document only).
