@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as ET
+from urllib.parse import urlparse
 
 
 def parse_nmap_xml(data: str | bytes) -> list[dict]:
@@ -288,3 +289,109 @@ def parse_certipy(data: str) -> dict:
                 domain = src.split("@")[-1] if "@" in src else "ACME.TEST"
                 edges.append({"src": src, "dst": f"DOMAIN ADMINS@{domain}", "etype": f"ADCS-{esc}"})
     return {"edges": edges, "findings": findings}
+
+
+# --- Wave B: recon tools ------------------------------------------------
+
+def parse_masscan(data: str) -> list[dict]:
+    """masscan -oJ output -> host dicts (open ports only, no service detail)."""
+    try:
+        arr = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    by_ip: dict[str, dict] = {}
+    for rec in arr if isinstance(arr, list) else []:
+        ip = rec.get("ip")
+        if not ip:
+            continue
+        h = by_ip.setdefault(ip, {"address": ip, "hostnames": [], "services": []})
+        for p in rec.get("ports", []):
+            if p.get("status", "open") != "open":
+                continue
+            h["services"].append({"port": int(p["port"]), "proto": p.get("proto", "tcp"),
+                                  "service": None, "product": None, "version": None})
+    return list(by_ip.values())
+
+
+def parse_httpx(data: str) -> list[dict]:
+    """httpx -json output (JSONL) -> findings: live web endpoints + tech."""
+    out = []
+    for line in data.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            o = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        tech = o.get("tech") or o.get("technologies") or []
+        detail = " · ".join(x for x in [f"[{o.get('status_code')}]", o.get("title"), o.get("webserver")] if x)
+        out.append({"name": o.get("url") or o.get("input"), "severity": "info",
+                    "host": o.get("host") or o.get("input"),
+                    "matched_at": detail, "template": ", ".join(tech) if tech else (o.get("webserver") or "")})
+    return out
+
+
+_WW_META = {"HTTPServer", "Title", "IP", "Country", "PoweredBy", "X-Powered-By",
+            "HTML5", "Script", "UncommonHeaders", "Email", "Cookies"}
+
+
+def parse_whatweb(data: str) -> list[dict]:
+    """whatweb --log-json output -> findings: detected technologies per target."""
+    try:
+        arr = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for rec in arr if isinstance(arr, list) else []:
+        plugins = rec.get("plugins") or {}
+        tech = [k for k in plugins if k not in _WW_META]
+
+        def s(key):
+            v = plugins.get(key) or {}
+            strs = v.get("string") if isinstance(v, dict) else None
+            return strs[0] if strs else None
+
+        out.append({"name": rec.get("target"), "severity": "info", "host": s("IP"),
+                    "matched_at": s("Title") or "", "template": s("HTTPServer") or ", ".join(tech)})
+    return out
+
+
+def parse_subfinder(data: str) -> list[dict]:
+    """subfinder output (one subdomain per line) -> host dicts (no services yet)."""
+    return [{"address": line.strip(), "hostnames": [], "services": []}
+            for line in data.splitlines() if line.strip()]
+
+
+def parse_dnsx(data: str) -> list[dict]:
+    """dnsx -json output (JSONL) -> host dicts keyed by resolved IP, names attached."""
+    by_ip: dict[str, dict] = {}
+    for line in data.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            o = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        host = o.get("host")
+        for ip in (o.get("a") or []):
+            h = by_ip.setdefault(ip, {"address": ip, "hostnames": [], "services": []})
+            if host and host not in h["hostnames"]:
+                h["hostnames"].append(host)
+    return list(by_ip.values())
+
+
+def parse_gowitness(data: str) -> list[dict]:
+    """gowitness JSON -> loot items (one screenshot each)."""
+    try:
+        arr = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for rec in arr if isinstance(arr, list) else []:
+        url = rec.get("url") or rec.get("final_url") or ""
+        host = urlparse(url).hostname if "://" in url else url
+        out.append({"name": rec.get("filename") or url, "host": host,
+                    "kind": "screenshot", "notes": rec.get("title")})
+    return out

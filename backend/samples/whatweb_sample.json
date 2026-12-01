@@ -1,0 +1,10 @@
+[
+  {"target": "http://web.acme.test/", "http_status": 200, "plugins": {
+    "nginx": {"version": ["1.18.0"]},
+    "PHP": {"version": ["7.4.3"]},
+    "Bootstrap": {},
+    "HTTPServer": {"string": ["nginx/1.18.0"]},
+    "Title": {"string": ["ACME Corp Portal"]},
+    "IP": {"string": ["10.10.10.5"]}
+  }}
+]
