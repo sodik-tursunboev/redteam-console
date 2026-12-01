@@ -97,6 +97,17 @@ CREATE TABLE IF NOT EXISTS loot(
   name TEXT NOT NULL, host TEXT, kind TEXT, sha256 TEXT, notes TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Web endpoints (from OpenAPI import, arjun param discovery).
+CREATE TABLE IF NOT EXISTS endpoints(
+  id INTEGER PRIMARY KEY,
+  engagement_id INTEGER NOT NULL REFERENCES engagements(id),
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  auth INTEGER NOT NULL DEFAULT 0,
+  params TEXT NOT NULL DEFAULT '[]',   -- JSON array of parameter names
+  source TEXT,
+  UNIQUE(engagement_id, method, path)
+);
 -- Persistence cleanup register: a logbook of anything the operator PLACED on a
 -- target during an authorised test, so it is tracked and removed afterwards.
 -- The console never touches a target here — entries are logged by hand.
@@ -322,8 +333,32 @@ def get_workspace(conn, eid: int) -> dict:
     loot = [dict(r) for r in conn.execute(
         "SELECT name, host, kind, sha256, notes, created_at FROM loot "
         "WHERE engagement_id=? ORDER BY id DESC", (eid,))]
+    endpoints = []
+    for r in conn.execute("SELECT method, path, auth, params, source FROM endpoints "
+                          "WHERE engagement_id=? ORDER BY path, method", (eid,)):
+        d = dict(r)
+        d["params"] = json.loads(d["params"])
+        endpoints.append(d)
     return {"hosts": hosts, "findings": findings, "credentials": creds,
-            "vulnerabilities": vulns, "loot": loot}
+            "vulnerabilities": vulns, "loot": loot, "endpoints": endpoints}
+
+
+def upsert_endpoint(conn, eid: int, ep: dict) -> None:
+    """Insert an endpoint, or merge newly-found params into an existing one."""
+    params = set(ep.get("params") or [])
+    row = conn.execute("SELECT params FROM endpoints WHERE engagement_id=? AND method=? AND path=?",
+                       (eid, ep["method"], ep["path"])).fetchone()
+    if row:
+        params |= set(json.loads(row["params"]))
+        conn.execute("UPDATE endpoints SET auth=?, params=?, source=? "
+                     "WHERE engagement_id=? AND method=? AND path=?",
+                     (1 if ep.get("auth") else 0, json.dumps(sorted(params)), ep.get("source"),
+                      eid, ep["method"], ep["path"]))
+    else:
+        conn.execute("INSERT INTO endpoints(engagement_id, method, path, auth, params, source) "
+                     "VALUES (?, ?, ?, ?, ?, ?)",
+                     (eid, ep["method"], ep["path"], 1 if ep.get("auth") else 0,
+                      json.dumps(sorted(params)), ep.get("source")))
 
 
 def get_services(conn, eid: int) -> list[dict]:

@@ -14,6 +14,7 @@ import db
 import report
 import runner
 import vulnmap
+import webimport
 
 SAMPLES = os.path.join(os.path.dirname(__file__), "samples")
 
@@ -112,7 +113,10 @@ def timeline(eid: int):
     return db.get_timeline(conn, eid)
 
 
-_SAMPLE_FILE = {"bloodhound": "sharphound_sample.json", "certipy": "certipy_sample.json"}
+_SAMPLE_FILE = {"bloodhound": "sharphound_sample.json", "certipy": "certipy_sample.json",
+                "openapi": "openapi_sample.json", "zap": "zap_sample.json"}
+_INGEST = {"certipy": adgraph.ingest_certipy, "openapi": webimport.ingest_openapi,
+           "zap": webimport.ingest_zap, "bloodhound": adgraph.ingest}
 
 
 @app.post("/api/engagements/{eid}/ingest")
@@ -128,8 +132,7 @@ def ingest_ad(eid: int, body: IngestReq):
         text = body.json
     else:
         raise HTTPException(400, "provide source='sample' or json=<content>")
-    return adgraph.ingest_certipy(conn, eid, text) if body.kind == "certipy" \
-        else adgraph.ingest(conn, eid, text)
+    return _INGEST[body.kind](conn, eid, text)
 
 
 @app.get("/api/engagements/{eid}/graph")

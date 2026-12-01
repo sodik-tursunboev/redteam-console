@@ -83,9 +83,9 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | wpscan | WordPress audit | wrap | findings | READ | ✅ |
 | sqlmap | SQL injection testing | wrap (sample-first) | findings | WRITE (approval) | ✅ |
 | dalfox | XSS testing | wrap (sample-first) | findings | WRITE (approval) | ✅ |
-| OpenAPI / Swagger import | API spec → endpoint model | ingest | web endpoints | INGEST | ⬜ |
-| arjun | HTTP parameter discovery | wrap | params | READ | ⬜ |
-| Burp / ZAP export | proxy scan results | ingest | findings | INGEST | ⬜ |
+| OpenAPI / Swagger import | API spec → endpoint model | ingest | web endpoints | INGEST | ✅ |
+| arjun | HTTP parameter discovery | wrap | web endpoints (params) | READ | ✅ |
+| Burp / ZAP export | proxy scan results | ingest | findings | INGEST | ✅ |
 
 ## Phase 4 — Vulnerability correlation  (INGEST / PASSIVE)
 
@@ -163,7 +163,7 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 
 | Area | Task | Status |
 |---|---|---|
-| Data | `vulnerabilities`, `loot`, `endpoints`, `osint` tables | ⬜ |
+| Data | `vulnerabilities`, `loot`, `endpoints` done; `osint` entity table pending | 🔶 |
 | Report | PDF + DOCX + JSON/CSV export; executive summary; CVSS risk roll-up | 🔶 (HTML done) |
 | Evidence | content hashing + tamper-evident audit chain (from the LOGICBREAKER threat model) | ⬜ |
 | AuthZ | platform login, RBAC, multi-user, per-engagement membership | ⬜ |
@@ -192,7 +192,7 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 - **Wave A — finish current & harden** (S): verify Persist live; add `vulnerabilities` + `loot` tables; git repo + `.gitignore` + CI.
 - **Wave B — recon breadth** (M): httpx, masscan, subfinder, dnsx, whatweb, gowitness (screenshots → loot). ✅ **done**
 - **Wave C — enumeration** (M): nikto, enum4linux-ng, testssl, smbmap, snmp. ✅ **done**
-- **Wave D — web app** (L): feroxbuster, wpscan, sqlmap, dalfox + **WRITE-approval workflow**. 🔶 **partial** — OpenAPI import, arjun, Burp/ZAP import remain.
+- **Wave D — web app** (L): feroxbuster, wpscan, sqlmap, dalfox + **WRITE-approval workflow**; OpenAPI import, arjun, Burp/ZAP import, `endpoints` object. ✅ **done**
 - **Wave E — vuln management** (M): Nessus/OpenVAS import → `vulnerabilities`; searchsploit/CVE enrichment; CVSS roll-up; MITRE ATT&CK tags.
 - **Wave F — creds & AD depth** (L): kerbrute, impacket (GetUserSPNs/GetNPUsers/secretsdump ingest), hashcat potfile ingest, Responder ingest, ldapdomaindump, BloodHound CE, PingCastle; more ADCS ESC types.
 - **Wave G — cloud & container** (M): ScoutSuite, Prowler, trivy/grype → `vulnerabilities`.
