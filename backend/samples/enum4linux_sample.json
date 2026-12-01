@@ -1,0 +1,15 @@
+{
+  "target": "10.10.10.20",
+  "smb": {"null_session": true},
+  "shares": {
+    "ADMIN$": {"access": "NO ACCESS"},
+    "C$": {"access": "NO ACCESS"},
+    "public": {"access": "READ, WRITE"},
+    "netlogon": {"access": "READ"}
+  },
+  "users": {
+    "1001": {"username": "administrator"},
+    "1002": {"username": "svc-web"},
+    "1003": {"username": "guest"}
+  }
+}
