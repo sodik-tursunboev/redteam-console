@@ -39,3 +39,11 @@ def ingest_pingcastle(conn, eid: int, text: str) -> dict:
 
 def ingest_hashcat(conn, eid: int, text: str) -> dict:
     return _ingest_findings(conn, eid, parsers.parse_hashcat_potfile(text), "hashcat", "hashcat potfile import")
+
+
+def ingest_scoutsuite(conn, eid: int, text: str) -> dict:
+    return _ingest_findings(conn, eid, parsers.parse_scoutsuite(text), "scoutsuite", "ScoutSuite import")
+
+
+def ingest_prowler(conn, eid: int, text: str) -> dict:
+    return _ingest_findings(conn, eid, parsers.parse_prowler(text), "prowler", "Prowler import")

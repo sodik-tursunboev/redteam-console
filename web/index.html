@@ -150,6 +150,12 @@ async function select(id) {
       <button style="width:auto" onclick="ingestWeb('pingcastle')">Import PingCastle ↓</button>
       <button style="width:auto" onclick="ingestWeb('hashcat')">Import hashcat potfile ↓</button>
     </div>
+    <div class="row">
+      <button style="width:auto" onclick="ingestWeb('scoutsuite')">Import ScoutSuite ↓</button>
+      <button style="width:auto" onclick="ingestWeb('prowler')">Import Prowler ↓</button>
+      <button style="width:auto" onclick="ingestWeb('trivy')">Import Trivy ↓</button>
+      <span class="muted" style="align-self:center">cloud &amp; container</span>
+    </div>
     <div id="runmsg"></div>
     <div id="work"></div>
     <h2>Vulnerabilities
@@ -236,7 +242,7 @@ async function ingestWeb(kind) {
       method: "POST", headers: {"content-type": "application/json"},
       body: JSON.stringify({kind, source: "sample"})});
     const n = kind === "openapi" ? r.endpoints_added + " endpoints"
-      : kind === "nessus" ? r.vulns_added + " vulnerabilities"
+      : (kind === "nessus" || kind === "trivy") ? r.vulns_added + " vulnerabilities"
       : (kind === "secretsdump" || kind === "responder") ? r.credentials_added + " accounts"
       : r.findings_added + " findings";
     msg.innerHTML = `<div class="muted">✓ ${n} imported</div>`;

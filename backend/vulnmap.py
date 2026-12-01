@@ -49,3 +49,13 @@ def ingest_nessus(conn, eid: int, text: str) -> dict:
     conn.commit()
     db.add_event(conn, eid, "INFO", f"Nessus import: {len(vulns)} vulnerabilities")
     return {"vulns_added": len(vulns)}
+
+
+def ingest_trivy(conn, eid: int, text: str) -> dict:
+    """Import a Trivy image/IaC scan into the vulnerabilities table."""
+    vulns = parsers.parse_trivy(text)
+    for v in vulns:
+        db.add_vulnerability(conn, eid, v)
+    conn.commit()
+    db.add_event(conn, eid, "INFO", f"Trivy import: {len(vulns)} vulnerabilities")
+    return {"vulns_added": len(vulns)}
