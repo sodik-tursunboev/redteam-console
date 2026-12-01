@@ -1,0 +1,19 @@
+# Vulnerable lab for the Red-Team Console. AUTHORISED TESTING ONLY.
+# These are intentionally insecure — run on your own machine, never expose to a network.
+#   docker compose -f targets/docker-compose.yml up -d
+# Then point the console's tools at the hosts below and untick "sample".
+services:
+  vulnapi:                       # the bundled BOLA/IDOR demo API (see vulnapi/)
+    build: ./vulnapi
+    ports: ["8000:8000"]
+
+  juice-shop:                    # OWASP Juice Shop — broad web-app target
+    image: bkimminich/juice-shop
+    ports: ["3000:3000"]
+
+  dvwa:                          # Damn Vulnerable Web Application
+    image: ghcr.io/digininja/dvwa:latest
+    ports: ["8080:80"]
+
+# OWASP crAPI (API security) and GOAD (Active Directory) are large multi-container
+# labs with their own compose files — see README.md for how to add them.
