@@ -15,7 +15,8 @@ _SEV_COLOR = {"critical": "#b11", "high": "#c33", "medium": "#b80",
 
 
 def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
-                attack_paths: list[dict] | None = None, persistence: dict | None = None) -> str:
+                attack_paths: list[dict] | None = None, persistence: dict | None = None,
+                techniques: list[dict] | None = None) -> str:
     e = html.escape
     name = e(eng["name"])
     scope = ", ".join(e(s) for s in eng["scope"]) or "—"
@@ -112,6 +113,35 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
                         f'<th>identifier</th><th>when</th></tr>{p_rows}</table>'
                         if persistence["items"] else "<p><i>Nothing logged.</i></p>")
 
+    # executive summary + CVSS risk roll-up
+    fsev = {}
+    for f in ws.get("findings", []):
+        k = f.get("severity") or "info"
+        fsev[k] = fsev.get(k, 0) + 1
+    vulns = ws.get("vulnerabilities", [])
+    crit_v = sum(1 for v in vulns if (v.get("cvss") or 0) >= 9)
+    high_v = sum(1 for v in vulns if 7 <= (v.get("cvss") or 0) < 9)
+    npaths = len(attack_paths or [])
+    rating = ("Critical" if fsev.get("critical") or crit_v or npaths
+              else "High" if fsev.get("high") or high_v
+              else "Medium" if fsev.get("medium") else "Low")
+    rcolor = {"Critical": "#b11", "High": "#c33", "Medium": "#b80", "Low": "#06c"}[rating]
+    exec_html = (
+        f'<p><span style="background:{rcolor};color:#fff;padding:3px 12px;border-radius:6px;font-weight:bold">'
+        f'Overall risk: {rating}</span></p><ul>'
+        f'<li><b>{fsev.get("critical", 0)}</b> critical / <b>{fsev.get("high", 0)}</b> high findings '
+        f'({sum(fsev.values())} total)</li>'
+        f'<li><b>{crit_v}</b> critical-CVSS vulnerabilities, <b>{len(vulns)}</b> total</li>'
+        f'<li><b>{npaths}</b> attack path(s) to high-value targets</li>'
+        f'<li><b>{len(ws.get("credentials", []))}</b> validated credential(s)</li>'
+        f'<li><b>{len(techniques or [])}</b> MITRE ATT&amp;CK technique(s) observed</li></ul>')
+
+    tech_rows = "".join(
+        f'<tr><td>{e(t["tactic"])}</td><td class="mono">{e(t["id"])}</td><td>{e(t["name"])}</td>'
+        f'<td>{t["count"]}</td></tr>' for t in (techniques or []))
+    attack_html = (f'<table><tr><th>tactic</th><th>technique</th><th>name</th><th>evidence</th></tr>'
+                   f'{tech_rows}</table>' if techniques else "<p><i>None mapped.</i></p>")
+
     timeline_rows = "".join(
         f'<div class="ev"><b>{e(t["kind"])}</b> {e(t["message"])} <span class="muted">{e(t["created_at"])}</span></div>'
         for t in timeline) or "<p><i>No activity.</i></p>"
@@ -138,7 +168,9 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
 <h1>{name}</h1>
 <div class="meta">Engagement #{eng["id"]} · generated {e(generated_at)}<br>
   <b>Scope:</b> {scope}</div>
-<p>{summary or "<i>no findings yet</i>"}</p>
+<h2>Executive summary</h2>
+{exec_html}
+<p>{summary or ""}</p>
 <h2>Hosts &amp; Services</h2>
 {hosts_html}
 <h2>Findings</h2>
@@ -158,6 +190,9 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
 <h2>Persistence cleanup</h2>
 <p class="muted">Everything placed on a target during the engagement, and whether it was removed.</p>
 {persistence_html}
+<h2>MITRE ATT&amp;CK coverage</h2>
+<p class="muted">Techniques observed across findings, AD attack edges and recorded actions.</p>
+{attack_html}
 <h2>Activity timeline</h2>
 {timeline_rows}
 <footer>Red-Team Console — authorised engagement evidence. Findings are leads; validate before reporting as confirmed.</footer>

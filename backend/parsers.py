@@ -630,6 +630,36 @@ def parse_arjun(data: str) -> list[dict]:
     return out
 
 
+def parse_nessus(data: str) -> list[dict]:
+    """Nessus .nessus XML -> vulnerability dicts (one per CVE; info items dropped).
+
+    # ponytail: stdlib ElementTree for operator-supplied scan files; switch to
+    #           defusedxml if ingesting untrusted XML.
+    """
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        return []
+    out = []
+    for rh in root.iter("ReportHost"):
+        host = rh.get("name")
+        for item in rh.findall("ReportItem"):
+            if (item.get("severity") or "0") == "0":        # skip informational
+                continue
+            score = item.findtext("cvss3_base_score") or item.findtext("cvss_base_score")
+            try:
+                cvss = float(score) if score else None
+            except ValueError:
+                cvss = None
+            port, svc = item.get("port"), item.get("svc_name")
+            service = f"{port}/{svc}" if port and port != "0" else svc
+            cves = [c.text for c in item.findall("cve") if c.text] or [f"NESSUS-{item.get('pluginID')}"]
+            for cve in cves:
+                out.append({"cve": cve, "cvss": cvss, "title": item.get("pluginName"),
+                            "host": host, "service": service})
+    return out
+
+
 _ZAP_SEV = {"high": "high", "medium": "medium", "low": "low", "informational": "info", "info": "info"}
 
 

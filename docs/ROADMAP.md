@@ -91,10 +91,10 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 
 | Tool | What it is | Style | Produces | Risk | Status |
 |---|---|---|---|---|---|
-| Nessus / OpenVAS export | enterprise vuln scan | ingest (.nessus/XML) | vulnerabilities | INGEST | ⬜ |
-| searchsploit / Exploit-DB | service version → known exploits | ingest/local DB | vuln links on findings | PASSIVE | ⬜ |
-| NVD / CVE enrichment | CVE metadata + CVSS | ingest (API/offline) | severity/scoring | PASSIVE | ⬜ |
-| MITRE ATT&CK mapping | tag findings/edges to techniques | local map | technique tags | PASSIVE | ⬜ |
+| Nessus / OpenVAS export | enterprise vuln scan | ingest (.nessus/XML) | vulnerabilities | INGEST | ✅ |
+| CVE correlation (built-in map) | service version → known CVE/CVSS | local map | vulnerabilities | PASSIVE | ✅ |
+| MITRE ATT&CK mapping | findings/edges/actions → techniques | local map | ATT&CK coverage | PASSIVE | ✅ |
+| searchsploit / NVD enrichment | deeper CVE/exploit data | ingest (API/local DB) | enriched vulns | PASSIVE | ⬜ |
 
 ## Phase 5 — Credential attacks (Foothold)  (READ / WRITE / INGEST — authorized)
 
@@ -164,7 +164,7 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 | Area | Task | Status |
 |---|---|---|
 | Data | `vulnerabilities`, `loot`, `endpoints` done; `osint` entity table pending | 🔶 |
-| Report | PDF + DOCX + JSON/CSV export; executive summary; CVSS risk roll-up | 🔶 (HTML done) |
+| Report | executive summary + CVSS risk roll-up + ATT&CK coverage done; PDF/DOCX/JSON export pending | 🔶 |
 | Evidence | content hashing + tamper-evident audit chain (from the LOGICBREAKER threat model) | ⬜ |
 | AuthZ | platform login, RBAC, multi-user, per-engagement membership | ⬜ |
 | Scope | CIDR expansion, exclusions, approval workflow for WRITE tools | 🔶 (gate + WRITE approval done; CIDR expansion/exclusions pending) |
@@ -193,7 +193,7 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 - **Wave B — recon breadth** (M): httpx, masscan, subfinder, dnsx, whatweb, gowitness (screenshots → loot). ✅ **done**
 - **Wave C — enumeration** (M): nikto, enum4linux-ng, testssl, smbmap, snmp. ✅ **done**
 - **Wave D — web app** (L): feroxbuster, wpscan, sqlmap, dalfox + **WRITE-approval workflow**; OpenAPI import, arjun, Burp/ZAP import, `endpoints` object. ✅ **done**
-- **Wave E — vuln management** (M): Nessus/OpenVAS import → `vulnerabilities`; searchsploit/CVE enrichment; CVSS roll-up; MITRE ATT&CK tags.
+- **Wave E — vuln management** (M): Nessus import → `vulnerabilities`; CVSS risk roll-up; executive summary; MITRE ATT&CK coverage. ✅ **done**
 - **Wave F — creds & AD depth** (L): kerbrute, impacket (GetUserSPNs/GetNPUsers/secretsdump ingest), hashcat potfile ingest, Responder ingest, ldapdomaindump, BloodHound CE, PingCastle; more ADCS ESC types.
 - **Wave G — cloud & container** (M): ScoutSuite, Prowler, trivy/grype → `vulnerabilities`.
 - **Wave H — reporting & platform** (L): PDF/DOCX/JSON export, evidence hashing + audit chain, RBAC/multi-user, React migration, lab compose.

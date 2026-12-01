@@ -139,7 +139,9 @@ async function select(id) {
     </div>
     <div id="runmsg"></div>
     <div id="work"></div>
-    <h2>Vulnerabilities <button style="width:auto;float:right" onclick="correlate()">Correlate CVEs ⚙</button></h2>
+    <h2>Vulnerabilities
+      <button style="width:auto;float:right" onclick="correlate()">Correlate CVEs ⚙</button>
+      <button style="width:auto;float:right;margin-right:6px" onclick="ingestWeb('nessus')">Import Nessus ↓</button></h2>
     <div id="vulns" class="muted">run nmap, then correlate discovered service versions against known CVEs</div>
     <h2>Loot</h2>
     <div class="row">
@@ -172,6 +174,8 @@ async function select(id) {
       <button class="primary" style="max-width:80px" onclick="logPersist()">Log</button>
     </div>
     <div id="persist" class="muted">log anything you place on a target so it gets removed before the engagement closes</div>
+    <h2>MITRE ATT&CK <span class="pill">coverage</span></h2>
+    <div id="attack" class="muted">techniques observed across findings, AD edges and recorded actions</div>
     <h2>Timeline</h2><div id="timeline"></div>`;
   refresh();
 }
@@ -218,7 +222,9 @@ async function ingestWeb(kind) {
     const r = await api(`/engagements/${active}/ingest`, {
       method: "POST", headers: {"content-type": "application/json"},
       body: JSON.stringify({kind, source: "sample"})});
-    msg.innerHTML = `<div class="muted">✓ ${kind === "openapi" ? r.endpoints_added + " endpoints imported" : r.findings_added + " findings imported"}</div>`;
+    const n = kind === "openapi" ? r.endpoints_added + " endpoints"
+      : kind === "nessus" ? r.vulns_added + " vulnerabilities" : r.findings_added + " findings";
+    msg.innerHTML = `<div class="muted">✓ ${n} imported</div>`;
   } catch (e) { msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
   refresh();
 }
@@ -289,10 +295,11 @@ async function drawGraph(ap) {
 }
 
 async function refresh() {
-  const [w, t, ap, pr] = await Promise.all([
+  const [w, t, ap, pr, at] = await Promise.all([
     api(`/engagements/${active}/workspace`), api(`/engagements/${active}/timeline`),
     api(`/engagements/${active}/attack-paths`).catch(() => ({paths: []})),
-    api(`/engagements/${active}/persistence`).catch(() => ({items: [], outstanding: 0}))]);
+    api(`/engagements/${active}/persistence`).catch(() => ({items: [], outstanding: 0})),
+    api(`/engagements/${active}/attack`).catch(() => ({techniques: []}))]);
   let html = "<h2>Hosts & Services</h2>";
   html += w.hosts.length ? w.hosts.map(h => `
     <table><tr><th colspan="3">${esc(h.address)} ${h.hostnames.map(n=>`<span class="pill">${esc(n)}</span>`).join(" ")}</th></tr>
@@ -347,6 +354,12 @@ async function refresh() {
          <td>${esc(it.mechanism||'')}</td><td>${esc(it.host||'')}</td><td class="muted">${esc(it.identifier||'')}</td>
          <td>${it.status==='PLANTED'?`<button style="width:auto;padding:2px 8px" onclick="markRemoved(${it.id})">Mark removed</button>`:''}</td></tr>`).join("")}</table>`
     : `<div class="muted">log anything you place on a target so it gets removed before the engagement closes</div>`;
+  const ak = document.getElementById("attack");
+  if (ak) ak.innerHTML = at.techniques && at.techniques.length
+    ? `<table><tr><th>tactic</th><th>technique</th><th>name</th><th>ev</th></tr>
+       ${at.techniques.map(x=>`<tr><td class="muted">${esc(x.tactic)}</td><td>${esc(x.id)}</td>
+         <td>${esc(x.name)}</td><td>${x.count}</td></tr>`).join("")}</table>`
+    : `<div class="muted">no techniques mapped yet — run tools / ingest AD</div>`;
   document.getElementById("timeline").innerHTML = t.map(e=>`
     <div class="ev ${e.kind}">${esc(e.message)} <small>${e.created_at}</small></div>`).join("")
     || `<div class="muted">nothing yet</div>`;

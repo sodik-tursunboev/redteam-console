@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import adgraph
+import attack_map
 import db
 import report
 import runner
@@ -114,9 +115,11 @@ def timeline(eid: int):
 
 
 _SAMPLE_FILE = {"bloodhound": "sharphound_sample.json", "certipy": "certipy_sample.json",
-                "openapi": "openapi_sample.json", "zap": "zap_sample.json"}
+                "openapi": "openapi_sample.json", "zap": "zap_sample.json",
+                "nessus": "nessus_sample.nessus"}
 _INGEST = {"certipy": adgraph.ingest_certipy, "openapi": webimport.ingest_openapi,
-           "zap": webimport.ingest_zap, "bloodhound": adgraph.ingest}
+           "zap": webimport.ingest_zap, "bloodhound": adgraph.ingest,
+           "nessus": vulnmap.ingest_nessus}
 
 
 @app.post("/api/engagements/{eid}/ingest")
@@ -198,11 +201,22 @@ def log_loot(eid: int, body: LootReq):
     return db.get_workspace(conn, eid)
 
 
+@app.get("/api/engagements/{eid}/attack")
+def attack_coverage(eid: int):
+    if not db.get_engagement(conn, eid):
+        raise HTTPException(404, "no such engagement")
+    return {"techniques": attack_map.observed(db.get_workspace(conn, eid),
+                                              db.get_graph_edges(conn, eid), db.get_persistence(conn, eid))}
+
+
 @app.get("/api/engagements/{eid}/report", response_class=HTMLResponse)
 def engagement_report(eid: int):
     e = db.get_engagement(conn, eid)
     if not e:
         raise HTTPException(404, "no such engagement")
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    return report.render_html(e, db.get_workspace(conn, eid), db.get_timeline(conn, eid), now,
-                              adgraph.attack_paths(conn, eid), db.get_persistence(conn, eid))
+    ws = db.get_workspace(conn, eid)
+    persist = db.get_persistence(conn, eid)
+    techniques = attack_map.observed(ws, db.get_graph_edges(conn, eid), persist)
+    return report.render_html(e, ws, db.get_timeline(conn, eid), now,
+                              adgraph.attack_paths(conn, eid), persist, techniques)
