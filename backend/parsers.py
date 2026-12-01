@@ -759,3 +759,56 @@ def parse_responder(data: str) -> list[dict]:
             out.append({"protocol": "netntlm", "host": m.group("domain") or "", "domain": m.group("domain"),
                         "user": m.group("user"), "admin": False, "valid": True})
     return out
+
+
+def parse_ldapdomaindump(data: str) -> list[dict]:
+    """ldapdomaindump JSON -> findings (enum summary + risky account flags)."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    users, groups, comps = o.get("users") or [], o.get("groups") or [], o.get("computers") or []
+    domain = o.get("domain")
+    out = [{"name": f"LDAP enum: {len(users)} users, {len(groups)} groups, {len(comps)} computers",
+            "severity": "info", "host": domain, "matched_at": domain, "template": "T1087.002"}]
+    for u in users:
+        name = u.get("sAMAccountName") or u.get("name")
+        uac = u.get("userAccountControl") or 0
+        if u.get("adminCount") in (1, True):
+            out.append({"name": f"Privileged account (adminCount): {name}", "severity": "medium",
+                        "host": domain, "matched_at": "adminCount=1", "template": None})
+        if uac & 0x0020:       # PASSWD_NOTREQD
+            out.append({"name": f"PASSWD_NOTREQD: {name}", "severity": "high", "host": domain,
+                        "matched_at": "password not required", "template": None})
+        if uac & 0x10000:      # DONT_EXPIRE_PASSWORD
+            out.append({"name": f"Password never expires: {name}", "severity": "low", "host": domain,
+                        "matched_at": "DONT_EXPIRE_PASSWORD", "template": None})
+    return out
+
+
+def parse_pingcastle(data: str) -> list[dict]:
+    """PingCastle XML -> findings (one per risk rule; severity from points)."""
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        return []
+    out = []
+    for r in root.iter("HealthcheckRiskRule"):
+        try:
+            pts = int(r.findtext("Points") or 0)
+        except ValueError:
+            pts = 0
+        sev = "high" if pts >= 30 else "medium" if pts >= 15 else "low"
+        out.append({"name": f"PingCastle: {r.findtext('RiskId') or r.findtext('Category')}",
+                    "severity": sev, "host": None,
+                    "matched_at": (r.findtext("Rationale") or "")[:200], "template": r.findtext("Category")})
+    return out
+
+
+def parse_hashcat_potfile(data: str) -> list[dict]:
+    """hashcat potfile -> a single count finding. Plaintext and hashes are NOT stored."""
+    n = sum(1 for line in data.splitlines() if ":" in line and line.strip())
+    if not n:
+        return []
+    return [{"name": f"{n} password hash(es) cracked offline", "severity": "high", "host": None,
+             "matched_at": "hashcat potfile (plaintext not stored)", "template": "T1110.002"}]

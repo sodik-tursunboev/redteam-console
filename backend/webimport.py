@@ -17,10 +17,25 @@ def ingest_openapi(conn, eid: int, text: str) -> dict:
     return {"endpoints_added": len(eps)}
 
 
-def ingest_zap(conn, eid: int, text: str) -> dict:
-    findings = parsers.parse_zap(text)
+def _ingest_findings(conn, eid: int, findings: list[dict], tool: str, label: str) -> dict:
     for f in findings:
-        db.add_finding(conn, eid, "zap", f)
+        db.add_finding(conn, eid, tool, f)
     conn.commit()
-    db.add_event(conn, eid, "INFO", f"ZAP/Burp import: {len(findings)} findings")
+    db.add_event(conn, eid, "INFO", f"{label}: {len(findings)} findings")
     return {"findings_added": len(findings)}
+
+
+def ingest_zap(conn, eid: int, text: str) -> dict:
+    return _ingest_findings(conn, eid, parsers.parse_zap(text), "zap", "ZAP/Burp import")
+
+
+def ingest_ldapdomaindump(conn, eid: int, text: str) -> dict:
+    return _ingest_findings(conn, eid, parsers.parse_ldapdomaindump(text), "ldapdomaindump", "ldapdomaindump import")
+
+
+def ingest_pingcastle(conn, eid: int, text: str) -> dict:
+    return _ingest_findings(conn, eid, parsers.parse_pingcastle(text), "pingcastle", "PingCastle import")
+
+
+def ingest_hashcat(conn, eid: int, text: str) -> dict:
+    return _ingest_findings(conn, eid, parsers.parse_hashcat_potfile(text), "hashcat", "hashcat potfile import")

@@ -118,11 +118,13 @@ def timeline(eid: int):
 _SAMPLE_FILE = {"bloodhound": "sharphound_sample.json", "certipy": "certipy_sample.json",
                 "openapi": "openapi_sample.json", "zap": "zap_sample.json",
                 "nessus": "nessus_sample.nessus", "secretsdump": "secretsdump_sample.txt",
-                "responder": "responder_sample.txt"}
+                "responder": "responder_sample.txt", "ldapdomaindump": "ldapdomaindump_sample.json",
+                "pingcastle": "pingcastle_sample.xml", "hashcat": "hashcat_sample.txt"}
 _INGEST = {"certipy": adgraph.ingest_certipy, "openapi": webimport.ingest_openapi,
            "zap": webimport.ingest_zap, "bloodhound": adgraph.ingest,
            "nessus": vulnmap.ingest_nessus, "secretsdump": credimport.ingest_secretsdump,
-           "responder": credimport.ingest_responder}
+           "responder": credimport.ingest_responder, "ldapdomaindump": webimport.ingest_ldapdomaindump,
+           "pingcastle": webimport.ingest_pingcastle, "hashcat": webimport.ingest_hashcat}
 
 
 @app.post("/api/engagements/{eid}/ingest")
