@@ -861,6 +861,59 @@ def parse_prowler(data: str) -> list[dict]:
     return out
 
 
+# --- Wave I: post-exploitation (document-only; operator's own tool output) ----
+
+_CVE_RE = re.compile(r"CVE-\d{4}-\d+")
+
+
+def parse_linpeas(data: str) -> list[dict]:
+    """linpeas/winpeas output -> local privilege-escalation lead findings.
+
+    Keeps lines flagged '[+]'; severity from linpeas' own confidence wording.
+    """
+    out = []
+    for line in data.splitlines():
+        line = line.strip()
+        if not line.startswith("[+]"):
+            continue
+        text = line[3:].strip()
+        low = text.lower()
+        sev = ("high" if ("99%" in low or "probable" in low or "pwnkit" in low) else
+               "medium" if "possible" in low else "info")
+        cve = _CVE_RE.search(text)
+        out.append({"name": f"linpeas: {text}", "severity": sev, "host": None,
+                    "matched_at": "local privilege-escalation lead", "template": cve.group(0) if cve else None})
+    return out
+
+
+def parse_msf_loot(data: str) -> list[dict]:
+    """Metasploit loot JSON -> loot items (reference only; no secret content stored)."""
+    try:
+        arr = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for item in (arr if isinstance(arr, list) else []):
+        out.append({"name": item.get("info") or item.get("type") or item.get("path"),
+                    "host": item.get("host"), "kind": item.get("type") or "loot", "notes": item.get("path")})
+    return out
+
+
+def parse_sliver_sessions(data: str) -> list[dict]:
+    """C2 (Sliver) session export -> findings documenting active footholds."""
+    try:
+        arr = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for s in (arr if isinstance(arr, list) else []):
+        host = s.get("Hostname") or s.get("RemoteAddress")
+        out.append({"name": f"Active C2 session: {s.get('Username')}@{host}", "severity": "info",
+                    "host": host, "matched_at": f"{s.get('OS', '')} · {s.get('RemoteAddress', '')}".strip(" ·"),
+                    "template": "session"})
+    return out
+
+
 _TRIVY_CVSS = {"CRITICAL": 9.8, "HIGH": 7.5, "MEDIUM": 5.0, "LOW": 3.0}
 
 

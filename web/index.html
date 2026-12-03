@@ -5,62 +5,232 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Red-Team Console</title>
 <style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
-         background: #0d1117; color: #c9d1d9; }
-  header { padding: 10px 16px; border-bottom: 1px solid #30363d; display: flex;
-           align-items: baseline; gap: 12px; }
-  header h1 { font-size: 15px; margin: 0; color: #e6c07b; letter-spacing: .5px; }
-  header small { color: #768390; }
-  main { display: grid; grid-template-columns: 300px 1fr; gap: 0; height: calc(100vh - 44px); }
-  aside { border-right: 1px solid #30363d; padding: 14px; overflow: auto; }
-  section { padding: 14px 18px; overflow: auto; }
-  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #768390;
-       margin: 18px 0 8px; }
-  h2:first-child { margin-top: 0; }
-  input, select, textarea, button { font: inherit; background: #161b22; color: #c9d1d9;
-    border: 1px solid #30363d; border-radius: 6px; padding: 6px 8px; width: 100%; }
-  textarea { resize: vertical; min-height: 56px; }
-  button { cursor: pointer; background: #21262d; border-color: #30363d; }
-  button.primary { background: #238636; border-color: #2ea043; color: #fff; }
-  button:hover { filter: brightness(1.15); }
-  .row { display: flex; gap: 8px; margin: 6px 0; }
-  .eng { padding: 7px 9px; border: 1px solid #30363d; border-radius: 6px; margin: 5px 0;
-         cursor: pointer; }
-  .eng.active { border-color: #e6c07b; background: #161b22; }
-  .eng small { color: #768390; display: block; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
-  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #21262d; font-size: 13px; }
-  th { color: #768390; font-weight: normal; }
-  .sev { font-weight: bold; }
-  .critical { color: #f85149; } .high { color: #ff7b72; } .medium { color: #e3b341; }
-  .low { color: #79c0ff; } .info, .unknown { color: #768390; }
-  .pill { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #21262d; color: #768390; }
-  .ev { border-left: 2px solid #30363d; padding: 3px 10px; margin: 2px 0; font-size: 13px; }
-  .ev.RUN { border-color: #2ea043; } .ev.BLOCKED { border-color: #f85149; }
-  .ev small { color: #768390; }
-  .muted { color: #768390; }
-  .err { color: #f85149; }
+  :root{
+    color-scheme: dark;
+    --bg:#0b0e14; --surface:#10151e; --surface-2:#161c27; --surface-3:#1b2230;
+    --border:#242c39; --border-strong:#323c4d;
+    --text:#d7dde6; --muted:#8893a4; --dim:#5a6577;
+    --gold:#e6c07b; --gold-dim:#b9975b;
+    --blue:#58a6ff; --green:#3fb950; --green-btn:#238636; --green-btn-h:#2ea043;
+    --crit:#f85149; --high:#ff7b72; --med:#e3b341; --low:#79c0ff; --info:#8893a4;
+    --radius:9px; --radius-sm:6px;
+    --font-ui:"Inter",ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif;
+    --font-mono:ui-monospace,"Cascadia Code","JetBrains Mono",Consolas,monospace;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.25);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:
+      radial-gradient(1200px 600px at 100% -10%,rgba(230,192,123,.05),transparent 60%),
+      var(--bg);
+    color:var(--text);font:14px/1.5 var(--font-ui);-webkit-font-smoothing:antialiased}
+  .ic{width:1em;height:1em;fill:currentColor;flex:none;vertical-align:-.14em}
+  a{color:var(--blue);text-decoration:none}
+
+  /* ---- layout ---- */
+  .app{display:grid;grid-template-rows:auto 1fr;height:100vh}
+  header.top{display:flex;align-items:center;gap:14px;padding:0 18px;height:54px;
+    border-bottom:1px solid var(--border);background:rgba(16,21,30,.8);backdrop-filter:blur(8px)}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:700;letter-spacing:.3px}
+  .brand .mark{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;
+    background:linear-gradient(145deg,#2a2114,#191b22);border:1px solid var(--gold-dim);
+    color:var(--gold);font-size:17px}
+  .brand b{font-size:14px;color:var(--text)}
+  .brand span{color:var(--muted);font-weight:500;font-size:11.5px;
+    text-transform:uppercase;letter-spacing:1.2px}
+  .grow{flex:1}
+  .topacts{display:flex;gap:7px}
+  .wrap{display:grid;grid-template-columns:270px 1fr;min-height:0}
+  aside{border-right:1px solid var(--border);background:var(--surface);
+    padding:16px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+  main{overflow:auto;min-width:0;display:grid;grid-template-columns:200px 1fr}
+  nav.rail{border-right:1px solid var(--border);padding:12px 10px;overflow:auto;
+    display:flex;flex-direction:column;gap:2px;background:var(--surface)}
+  nav.rail .seclbl{font-size:10px;letter-spacing:1.4px;text-transform:uppercase;
+    color:var(--dim);margin:12px 10px 4px}
+  .content{padding:22px 26px;overflow:auto;max-width:1180px}
+
+  /* ---- sidebar ---- */
+  .eyebrow{font-size:10.5px;letter-spacing:1.5px;text-transform:uppercase;color:var(--muted);
+    margin:6px 2px 2px;display:flex;align-items:center;gap:6px}
+  .eng{padding:9px 11px;border:1px solid var(--border);border-radius:var(--radius-sm);
+    cursor:pointer;background:var(--surface-2);transition:.12s;display:block}
+  .eng:hover{border-color:var(--border-strong);background:var(--surface-3)}
+  .eng.active{border-color:var(--gold-dim);background:linear-gradient(90deg,rgba(230,192,123,.08),var(--surface-3))}
+  .eng b{font-weight:600}
+  .eng small{color:var(--muted);display:block;font-size:11.5px;margin-top:1px}
+
+  /* ---- nav rail buttons ---- */
+  .navbtn{display:flex;align-items:center;gap:10px;width:100%;padding:8px 11px;border:0;
+    background:transparent;color:var(--muted);border-radius:var(--radius-sm);cursor:pointer;
+    font:inherit;text-align:left;transition:.12s}
+  .navbtn:hover{background:var(--surface-2);color:var(--text)}
+  .navbtn.active{background:var(--surface-3);color:var(--gold)}
+  .navbtn .ic{font-size:16px}
+  .navbtn .ct{margin-left:auto;font-size:11px;color:var(--dim);
+    background:var(--surface-3);padding:0 6px;border-radius:9px;min-width:20px;text-align:center}
+  .navbtn.active .ct{color:var(--gold-dim)}
+
+  /* ---- controls ---- */
+  input,select,textarea{font:13px var(--font-mono);background:var(--surface-2);color:var(--text);
+    border:1px solid var(--border);border-radius:var(--radius-sm);padding:7px 9px;width:100%;transition:.12s}
+  input:focus,select:focus,textarea:focus{outline:0;border-color:var(--gold-dim);
+    box-shadow:0 0 0 3px rgba(230,192,123,.12)}
+  input::placeholder,textarea::placeholder{color:var(--dim)}
+  textarea{resize:vertical;min-height:58px}
+  label.chk{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted);
+    font:12px var(--font-ui);cursor:pointer}
+  label.chk input{width:auto}
+  .btn{display:inline-flex;align-items:center;gap:7px;justify-content:center;cursor:pointer;
+    font:13px/1 var(--font-ui);font-weight:500;background:var(--surface-2);color:var(--text);
+    border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 12px;width:auto;
+    white-space:nowrap;transition:.12s}
+  .btn:hover{border-color:var(--border-strong);background:var(--surface-3)}
+  .btn .ic{font-size:15px;color:var(--muted)}
+  .btn.primary{background:var(--green-btn);border-color:var(--green-btn-h);color:#fff}
+  .btn.primary .ic{color:#fff}
+  .btn.primary:hover{background:var(--green-btn-h)}
+  .btn.gold{border-color:var(--gold-dim);color:var(--gold)}
+  .btn.gold .ic{color:var(--gold)}
+  .btn.sm{padding:5px 9px;font-size:12px}
+  .btn.block{width:100%}
+
+  /* ---- cards / panels ---- */
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+    padding:16px;margin-bottom:16px;box-shadow:var(--shadow)}
+  .card.pad0{padding:0;overflow:hidden}
+  .panel-h{display:flex;align-items:center;gap:10px;margin:0 0 4px}
+  .panel-h .ic{font-size:20px;color:var(--gold)}
+  .panel-h h2{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
+  .panel-h .phase-tag{font:11px var(--font-mono);color:var(--dim);padding:2px 8px;
+    border:1px solid var(--border);border-radius:20px;margin-left:auto}
+  .panel-sub{color:var(--muted);font-size:12.5px;margin:0 0 16px}
+  .ch{display:flex;align-items:center;gap:8px;font-size:11px;letter-spacing:1.2px;
+    text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+  .ch .ic{font-size:14px;color:var(--gold-dim)}
+  .ch .act{margin-left:auto;display:flex;gap:6px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .row.mb{margin-bottom:10px}
+  .btnrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+
+  /* ---- tables ---- */
+  table{width:100%;border-collapse:collapse;font:12.5px var(--font-mono)}
+  th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border)}
+  tbody tr:last-child td{border-bottom:0}
+  tbody tr:hover{background:var(--surface-2)}
+  th{color:var(--muted);font:11px var(--font-ui);font-weight:600;text-transform:uppercase;
+    letter-spacing:.6px;background:var(--surface-2)}
+  .tablewrap{border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+  .hostblk{border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;margin-bottom:12px}
+  .hostblk .hh{display:flex;align-items:center;gap:8px;padding:9px 12px;background:var(--surface-2);
+    font:13px var(--font-mono);font-weight:600}
+  .hostblk .hh .ic{color:var(--green)}
+
+  /* ---- bits ---- */
+  .sev{font-weight:700;text-transform:uppercase;font-size:11px;letter-spacing:.4px}
+  .badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:20px;
+    font:11px var(--font-ui);font-weight:600;border:1px solid transparent}
+  .b-critical{color:var(--crit);background:rgba(248,81,73,.12);border-color:rgba(248,81,73,.3)}
+  .b-high{color:var(--high);background:rgba(255,123,114,.1);border-color:rgba(255,123,114,.28)}
+  .b-medium{color:var(--med);background:rgba(227,179,65,.1);border-color:rgba(227,179,65,.28)}
+  .b-low{color:var(--low);background:rgba(121,192,255,.1);border-color:rgba(121,192,255,.26)}
+  .b-info,.b-unknown{color:var(--info);background:var(--surface-3);border-color:var(--border)}
+  .critical{color:var(--crit)} .high{color:var(--high)} .medium{color:var(--med)}
+  .low{color:var(--low)} .info,.unknown{color:var(--info)}
+  .pill{font:11px var(--font-ui);padding:2px 9px;border-radius:20px;background:var(--surface-3);
+    color:var(--muted);border:1px solid var(--border)}
+  .pill.ok{color:var(--green);border-color:rgba(63,185,80,.3);background:rgba(63,185,80,.1)}
+  .muted{color:var(--muted)} .err{color:var(--crit)} .dim{color:var(--dim)}
+  .empty{color:var(--dim);font-size:13px;padding:18px;text-align:center;border:1px dashed var(--border);
+    border-radius:var(--radius);background:var(--surface)}
+
+  /* stat cards */
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+  .stat{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 15px}
+  .stat .k{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px;
+    text-transform:uppercase;letter-spacing:.8px}
+  .stat .k .ic{font-size:15px;color:var(--gold-dim)}
+  .stat .v{font:600 26px var(--font-mono);margin-top:7px;line-height:1}
+  .stat .v small{font-size:12px;color:var(--muted);font-weight:400}
+  .sevbar{display:flex;height:7px;border-radius:5px;overflow:hidden;margin-top:11px;background:var(--surface-3)}
+  .sevbar i{display:block}
+  .sevleg{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:11.5px;color:var(--muted)}
+  .sevleg span{display:flex;align-items:center;gap:5px}
+  .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+
+  /* event feed */
+  .ev{border-left:2px solid var(--border-strong);padding:5px 12px;margin:3px 0;font-size:12.5px;
+    font-family:var(--font-mono);background:var(--surface);border-radius:0 var(--radius-sm) var(--radius-sm) 0}
+  .ev.RUN{border-color:var(--green)} .ev.BLOCKED{border-color:var(--crit)}
+  .ev.INFO{border-color:var(--border-strong)}
+  .ev small{color:var(--dim);margin-left:6px}
+  .ev.path b{color:var(--gold)}
+
+  /* graph legend */
+  .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin:2px 0 12px}
+  .legend span{display:flex;align-items:center;gap:6px}
+  .sw{width:11px;height:11px;border-radius:3px;display:inline-block}
+  #cy{height:400px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)}
+
+  /* toast */
+  #runmsg{position:fixed;right:20px;bottom:20px;z-index:50;display:flex;flex-direction:column;gap:8px}
+  .toast{display:flex;align-items:center;gap:9px;padding:11px 14px;border-radius:var(--radius);
+    background:var(--surface-3);border:1px solid var(--border-strong);box-shadow:var(--shadow);
+    font-size:13px;max-width:420px;animation:pop .2s ease}
+  .toast .ic{font-size:17px;flex:none}
+  .toast.ok{border-color:rgba(63,185,80,.4)} .toast.ok .ic{color:var(--green)}
+  .toast.bad{border-color:rgba(248,81,73,.4)} .toast.bad .ic{color:var(--crit)}
+  @keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1}}
+
+  [data-panel].hide{display:none}
+  .scopebar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+  .scopebar .ic{color:var(--green);font-size:16px}
+  .scopechip{font:11px var(--font-mono);padding:2px 9px;border-radius:5px;
+    background:var(--surface-2);border:1px solid var(--border);color:var(--text)}
+  .placeholder{display:grid;place-items:center;height:100%;color:var(--dim);text-align:center;gap:10px}
+  .placeholder .ic{font-size:46px;color:var(--border-strong)}
+
+  @media(max-width:900px){
+    .wrap{grid-template-columns:1fr} aside{display:none}
+    main{grid-template-columns:1fr} nav.rail{flex-direction:row;overflow-x:auto;border-right:0;
+      border-bottom:1px solid var(--border)}
+    nav.rail .seclbl{display:none} .navbtn .ct{display:none}
+    .navbtn span{display:none} .content{padding:16px}
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>RED-TEAM CONSOLE</h1><small>recon slice · scope-gated · sample mode when tools absent</small>
-</header>
-<main>
-  <aside>
-    <h2>New engagement</h2>
-    <input id="name" placeholder="engagement name">
-    <textarea id="scope" placeholder="scope, one per line&#10;10.10.10.0/24&#10;*.acme.test"></textarea>
-    <button class="primary" onclick="createEng()">Create</button>
-    <h2>Engagements</h2>
-    <div id="englist"></div>
-  </aside>
-  <section>
-    <div id="detail" class="muted">Create or pick an engagement to begin.</div>
-  </section>
-</main>
+<!-- icon sprite: Phosphor (regular weight), extracted from the on-disk icon pack -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true"><symbol id="i-crosshair" viewBox="0 0 256 256"><path d="M232,120h-8.34A96.14,96.14,0,0,0,136,32.34V24a8,8,0,0,0-16,0v8.34A96.14,96.14,0,0,0,32.34,120H24a8,8,0,0,0,0,16h8.34A96.14,96.14,0,0,0,120,223.66V232a8,8,0,0,0,16,0v-8.34A96.14,96.14,0,0,0,223.66,136H232a8,8,0,0,0,0-16Zm-96,87.6V200a8,8,0,0,0-16,0v7.6A80.15,80.15,0,0,1,48.4,136H56a8,8,0,0,0,0-16H48.4A80.15,80.15,0,0,1,120,48.4V56a8,8,0,0,0,16,0V48.4A80.15,80.15,0,0,1,207.6,120H200a8,8,0,0,0,0,16h7.6A80.15,80.15,0,0,1,136,207.6ZM128,88a40,40,0,1,0,40,40A40,40,0,0,0,128,88Zm0,64a24,24,0,1,1,24-24A24,24,0,0,1,128,152Z"/></symbol><symbol id="i-recon" viewBox="0 0 256 256"><path d="M237.2,151.87v0a47.1,47.1,0,0,0-2.35-5.45L193.26,51.8a7.82,7.82,0,0,0-1.66-2.44,32,32,0,0,0-45.26,0A8,8,0,0,0,144,55V80H112V55a8,8,0,0,0-2.34-5.66,32,32,0,0,0-45.26,0,7.82,7.82,0,0,0-1.66,2.44L21.15,146.4a47.1,47.1,0,0,0-2.35,5.45v0A48,48,0,1,0,112,168V96h32v72a48,48,0,1,0,93.2-16.13ZM76.71,59.75a16,16,0,0,1,19.29-1v73.51a47.9,47.9,0,0,0-46.79-9.92ZM64,200a32,32,0,1,1,32-32A32,32,0,0,1,64,200ZM160,58.74a16,16,0,0,1,19.29,1l27.5,62.58A47.9,47.9,0,0,0,160,132.25ZM192,200a32,32,0,1,1,32-32A32,32,0,0,1,192,200Z"/></symbol><symbol id="i-search" viewBox="0 0 256 256"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/></symbol><symbol id="i-vuln" viewBox="0 0 256 256"><path d="M144,92a12,12,0,1,1,12,12A12,12,0,0,1,144,92ZM100,80a12,12,0,1,0,12,12A12,12,0,0,0,100,80Zm116,64A87.76,87.76,0,0,1,213,167l22.24,9.72A8,8,0,0,1,232,192a7.89,7.89,0,0,1-3.2-.67L207.38,182a88,88,0,0,1-158.76,0L27.2,191.33A7.89,7.89,0,0,1,24,192a8,8,0,0,1-3.2-15.33L43,167A87.76,87.76,0,0,1,40,144v-8H16a8,8,0,0,1,0-16H40v-8a87.76,87.76,0,0,1,3-23L20.8,79.33a8,8,0,1,1,6.4-14.66L48.62,74a88,88,0,0,1,158.76,0l21.42-9.36a8,8,0,0,1,6.4,14.66L213,89.05a87.76,87.76,0,0,1,3,23v8h24a8,8,0,0,1,0,16H216ZM56,120H200v-8a72,72,0,0,0-144,0Zm64,95.54V136H56v8A72.08,72.08,0,0,0,120,215.54ZM200,144v-8H136v79.54A72.08,72.08,0,0,0,200,144Z"/></symbol><symbol id="i-key" viewBox="0 0 256 256"><path d="M216.57,39.43A80,80,0,0,0,83.91,120.78L28.69,176A15.86,15.86,0,0,0,24,187.31V216a16,16,0,0,0,16,16H72a8,8,0,0,0,8-8V208H96a8,8,0,0,0,8-8V184h16a8,8,0,0,0,5.66-2.34l9.56-9.57A79.73,79.73,0,0,0,160,176h.1A80,80,0,0,0,216.57,39.43ZM224,98.1c-1.09,34.09-29.75,61.86-63.89,61.9H160a63.7,63.7,0,0,1-23.65-4.51,8,8,0,0,0-8.84,1.68L116.69,168H96a8,8,0,0,0-8,8v16H72a8,8,0,0,0-8,8v16H40V187.31l58.83-58.82a8,8,0,0,0,1.68-8.84A63.72,63.72,0,0,1,96,95.92c0-34.14,27.81-62.8,61.9-63.89A64,64,0,0,1,224,98.1ZM192,76a12,12,0,1,1-12-12A12,12,0,0,1,192,76Z"/></symbol><symbol id="i-cred" viewBox="0 0 256 256"><path d="M72,128a134.63,134.63,0,0,1-14.16,60.47,8,8,0,1,1-14.32-7.12A118.8,118.8,0,0,0,56,128,71.73,71.73,0,0,1,83,71.8,8,8,0,1,1,93,84.29,55.76,55.76,0,0,0,72,128Zm56-8a8,8,0,0,0-8,8,184.12,184.12,0,0,1-23,89.1,8,8,0,0,0,14,7.76A200.19,200.19,0,0,0,136,128,8,8,0,0,0,128,120Zm0-32a40,40,0,0,0-40,40,8,8,0,0,0,16,0,24,24,0,0,1,48,0,214.09,214.09,0,0,1-20.51,92A8,8,0,1,0,146,226.83,230,230,0,0,0,168,128,40,40,0,0,0,128,88Zm0-64A104.11,104.11,0,0,0,24,128a87.76,87.76,0,0,1-5,29.33,8,8,0,0,0,15.09,5.33A103.9,103.9,0,0,0,40,128a88,88,0,0,1,176,0,282.24,282.24,0,0,1-5.29,54.45,8,8,0,0,0,6.3,9.4,8.22,8.22,0,0,0,1.55.15,8,8,0,0,0,7.84-6.45A298.37,298.37,0,0,0,232,128,104.12,104.12,0,0,0,128,24ZM94.4,152.17A8,8,0,0,0,85,158.42a151,151,0,0,1-17.21,45.44,8,8,0,0,0,13.86,8,166.67,166.67,0,0,0,19-50.25A8,8,0,0,0,94.4,152.17ZM128,56a72.85,72.85,0,0,0-9,.56,8,8,0,0,0,2,15.87A56.08,56.08,0,0,1,184,128a252.12,252.12,0,0,1-1.92,31A8,8,0,0,0,189,168a8.39,8.39,0,0,0,1,.06,8,8,0,0,0,7.92-7,266.48,266.48,0,0,0,2-33A72.08,72.08,0,0,0,128,56Zm57.93,128.25a8,8,0,0,0-9.75,5.75c-1.46,5.69-3.15,11.4-5,17a8,8,0,0,0,5,10.13,7.88,7.88,0,0,0,2.55.42,8,8,0,0,0,7.58-5.46c2-5.92,3.79-12,5.35-18.05A8,8,0,0,0,185.94,184.26Z"/></symbol><symbol id="i-graph" viewBox="0 0 256 256"><path d="M176,160a39.89,39.89,0,0,0-28.62,12.09l-46.1-29.63a39.8,39.8,0,0,0,0-28.92l46.1-29.63a40,40,0,1,0-8.66-13.45l-46.1,29.63a40,40,0,1,0,0,55.82l46.1,29.63A40,40,0,1,0,176,160Zm0-128a24,24,0,1,1-24,24A24,24,0,0,1,176,32ZM64,152a24,24,0,1,1,24-24A24,24,0,0,1,64,152Zm112,72a24,24,0,1,1,24-24A24,24,0,0,1,176,224Z"/></symbol><symbol id="i-tree" viewBox="0 0 256 256"><path d="M160,112h48a16,16,0,0,0,16-16V48a16,16,0,0,0-16-16H160a16,16,0,0,0-16,16V64H128a24,24,0,0,0-24,24v32H72v-8A16,16,0,0,0,56,96H24A16,16,0,0,0,8,112v32a16,16,0,0,0,16,16H56a16,16,0,0,0,16-16v-8h32v32a24,24,0,0,0,24,24h16v16a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V160a16,16,0,0,0-16-16H160a16,16,0,0,0-16,16v16H128a8,8,0,0,1-8-8V88a8,8,0,0,1,8-8h16V96A16,16,0,0,0,160,112ZM56,144H24V112H56v32Zm104,16h48v48H160Zm0-112h48V96H160Z"/></symbol><symbol id="i-path" viewBox="0 0 256 256"><path d="M200,168a32.06,32.06,0,0,0-31,24H72a32,32,0,0,1,0-64h96a40,40,0,0,0,0-80H72a8,8,0,0,0,0,16h96a24,24,0,0,1,0,48H72a48,48,0,0,0,0,96h97a32,32,0,1,0,31-40Zm0,48a16,16,0,1,1,16-16A16,16,0,0,1,200,216Z"/></symbol><symbol id="i-postex" viewBox="0 0 256 256"><path d="M117.31,134l-72,64a8,8,0,1,1-10.63-12L100,128,34.69,70A8,8,0,1,1,45.32,58l72,64a8,8,0,0,1,0,12ZM216,184H120a8,8,0,0,0,0,16h96a8,8,0,0,0,0-16Z"/></symbol><symbol id="i-terminal" viewBox="0 0 256 256"><path d="M128,128a8,8,0,0,1-3,6.25l-40,32a8,8,0,1,1-10-12.5L107.19,128,75,102.25a8,8,0,1,1,10-12.5l40,32A8,8,0,0,1,128,128Zm48,24H136a8,8,0,0,0,0,16h40a8,8,0,0,0,0-16Zm56-96V200a16,16,0,0,1-16,16H40a16,16,0,0,1-16-16V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56ZM216,200V56H40V200H216Z"/></symbol><symbol id="i-loot" viewBox="0 0 256 256"><path d="M223.68,66.15,135.68,18a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,32l80.34,44-29.77,16.3-80.35-44ZM128,120,47.66,76l33.9-18.56,80.34,44ZM40,90l80,43.78v85.79L40,175.82Zm176,85.78h0l-80,43.79V133.82l32-17.51V152a8,8,0,0,0,16,0V107.55L216,90v85.77Z"/></symbol><symbol id="i-persist" viewBox="0 0 256 256"><path d="M216,136a8,8,0,0,0-8,8c0,24.69-13.77,29.64-38.1,36.28-11.36,3.1-24.12,6.6-33.9,14.34V128h32a8,8,0,0,0,0-16H136V87a32,32,0,1,0-16,0v25H88a8,8,0,0,0,0,16h32v66.62c-9.78-7.74-22.54-11.24-33.9-14.34C61.77,173.64,48,168.69,48,144a8,8,0,0,0-16,0c0,38.11,27.67,45.66,49.9,51.72C106.23,202.36,120,207.31,120,232a8,8,0,0,0,16,0c0-24.69,13.77-29.64,38.1-36.28C196.33,189.66,224,182.11,224,144A8,8,0,0,0,216,136ZM112,56a16,16,0,1,1,16,16A16,16,0,0,1,112,56Z"/></symbol><symbol id="i-pin" viewBox="0 0 256 256"><path d="M235.32,81.37,174.63,20.69a16,16,0,0,0-22.63,0L98.37,74.49c-10.66-3.34-35-7.37-60.4,13.14a16,16,0,0,0-1.29,23.78L85,159.71,42.34,202.34a8,8,0,0,0,11.32,11.32L96.29,171l48.29,48.29A16,16,0,0,0,155.9,224c.38,0,.75,0,1.13,0a15.93,15.93,0,0,0,11.64-6.33c19.64-26.1,17.75-47.32,13.19-60L235.33,104A16,16,0,0,0,235.32,81.37ZM224,92.69h0l-57.27,57.46a8,8,0,0,0-1.49,9.22c9.46,18.93-1.8,38.59-9.34,48.62L48,100.08c12.08-9.74,23.64-12.31,32.48-12.31A40.13,40.13,0,0,1,96.81,91a8,8,0,0,0,9.25-1.51L163.32,32,224,92.68Z"/></symbol><symbol id="i-attack" viewBox="0 0 256 256"><path d="M221.87,83.16A104.1,104.1,0,1,1,195.67,49l22.67-22.68a8,8,0,0,1,11.32,11.32l-96,96a8,8,0,0,1-11.32-11.32l27.72-27.72a40,40,0,1,0,17.87,31.09,8,8,0,1,1,16-.9,56,56,0,1,1-22.38-41.65L184.3,60.39a87.88,87.88,0,1,0,23.13,29.67,8,8,0,0,1,14.44-6.9Z"/></symbol><symbol id="i-timeline" viewBox="0 0 256 256"><path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/></symbol><symbol id="i-report" viewBox="0 0 256 256"><path d="M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z"/></symbol><symbol id="i-download" viewBox="0 0 256 256"><path d="M240,136v64a16,16,0,0,1-16,16H32a16,16,0,0,1-16-16V136a16,16,0,0,1,16-16H72a8,8,0,0,1,0,16H32v64H224V136H184a8,8,0,0,1,0-16h40A16,16,0,0,1,240,136Zm-117.66-2.34a8,8,0,0,0,11.32,0l48-48a8,8,0,0,0-11.32-11.32L136,108.69V24a8,8,0,0,0-16,0v84.69L85.66,74.34A8,8,0,0,0,74.34,85.66ZM200,168a12,12,0,1,0-12,12A12,12,0,0,0,200,168Z"/></symbol><symbol id="i-run" viewBox="0 0 256 256"><path d="M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z"/></symbol><symbol id="i-verify" viewBox="0 0 256 256"><path d="M225.86,102.82c-3.77-3.94-7.67-8-9.14-11.57-1.36-3.27-1.44-8.69-1.52-13.94-.15-9.76-.31-20.82-8-28.51s-18.75-7.85-28.51-8c-5.25-.08-10.67-.16-13.94-1.52-3.56-1.47-7.63-5.37-11.57-9.14C146.28,23.51,138.44,16,128,16s-18.27,7.51-25.18,14.14c-3.94,3.77-8,7.67-11.57,9.14C88,40.64,82.56,40.72,77.31,40.8c-9.76.15-20.82.31-28.51,8S41,67.55,40.8,77.31c-.08,5.25-.16,10.67-1.52,13.94-1.47,3.56-5.37,7.63-9.14,11.57C23.51,109.72,16,117.56,16,128s7.51,18.27,14.14,25.18c3.77,3.94,7.67,8,9.14,11.57,1.36,3.27,1.44,8.69,1.52,13.94.15,9.76.31,20.82,8,28.51s18.75,7.85,28.51,8c5.25.08,10.67.16,13.94,1.52,3.56,1.47,7.63,5.37,11.57,9.14C109.72,232.49,117.56,240,128,240s18.27-7.51,25.18-14.14c3.94-3.77,8-7.67,11.57-9.14,3.27-1.36,8.69-1.44,13.94-1.52,9.76-.15,20.82-.31,28.51-8s7.85-18.75,8-28.51c.08-5.25.16-10.67,1.52-13.94,1.47-3.56,5.37-7.63,9.14-11.57C232.49,146.28,240,138.44,240,128S232.49,109.73,225.86,102.82Zm-11.55,39.29c-4.79,5-9.75,10.17-12.38,16.52-2.52,6.1-2.63,13.07-2.73,19.82-.1,7-.21,14.33-3.32,17.43s-10.39,3.22-17.43,3.32c-6.75.1-13.72.21-19.82,2.73-6.35,2.63-11.52,7.59-16.52,12.38S132,224,128,224s-9.15-4.92-14.11-9.69-10.17-9.75-16.52-12.38c-6.1-2.52-13.07-2.63-19.82-2.73-7-.1-14.33-.21-17.43-3.32s-3.22-10.39-3.32-17.43c-.1-6.75-.21-13.72-2.73-19.82-2.63-6.35-7.59-11.52-12.38-16.52S32,132,32,128s4.92-9.15,9.69-14.11,9.75-10.17,12.38-16.52c2.52-6.1,2.63-13.07,2.73-19.82.1-7,.21-14.33,3.32-17.43S70.51,56.9,77.55,56.8c6.75-.1,13.72-.21,19.82-2.73,6.35-2.63,11.52-7.59,16.52-12.38S124,32,128,32s9.15,4.92,14.11,9.69,10.17,9.75,16.52,12.38c6.1,2.52,13.07,2.63,19.82,2.73,7,.1,14.33.21,17.43,3.32s3.22,10.39,3.32,17.43c.1,6.75.21,13.72,2.73,19.82,2.63,6.35,7.59,11.52,12.38,16.52S224,124,224,128,219.08,137.15,214.31,142.11ZM173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34Z"/></symbol><symbol id="i-shield" viewBox="0 0 256 256"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.26,47,25.53a8,8,0,0,0,4.2,0c1-.27,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0ZM82.34,141.66a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35a8,8,0,0,1,11.32,11.32l-56,56a8,8,0,0,1-11.32,0Z"/></symbol><symbol id="i-link" viewBox="0 0 256 256"><path d="M165.66,90.34a8,8,0,0,1,0,11.32l-64,64a8,8,0,0,1-11.32-11.32l64-64A8,8,0,0,1,165.66,90.34ZM215.6,40.4a56,56,0,0,0-79.2,0L106.34,70.45a8,8,0,0,0,11.32,11.32l30.06-30a40,40,0,0,1,56.57,56.56l-30.07,30.06a8,8,0,0,0,11.31,11.32L215.6,119.6a56,56,0,0,0,0-79.2ZM138.34,174.22l-30.06,30.06a40,40,0,1,1-56.56-56.57l30.05-30.05a8,8,0,0,0-11.32-11.32L40.4,136.4a56,56,0,0,0,79.2,79.2l30.06-30.07a8,8,0,0,0-11.32-11.31Z"/></symbol><symbol id="i-plus" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></symbol><symbol id="i-lock" viewBox="0 0 256 256"><path d="M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Zm-68-56a12,12,0,1,1-12-12A12,12,0,0,1,140,152Z"/></symbol><symbol id="i-endpoint" viewBox="0 0 256 256"><path d="M237.66,18.34a8,8,0,0,0-11.32,0l-52.4,52.41-5.37-5.38a32.05,32.05,0,0,0-45.26,0L100,88.69l-6.34-6.35A8,8,0,0,0,82.34,93.66L88.69,100,65.37,123.31a32,32,0,0,0,0,45.26l5.38,5.37-52.41,52.4a8,8,0,0,0,11.32,11.32l52.4-52.41,5.37,5.38a32,32,0,0,0,45.26,0L156,167.31l6.34,6.35a8,8,0,0,0,11.32-11.32L167.31,156l23.32-23.31a32,32,0,0,0,0-45.26l-5.38-5.37,52.41-52.4A8,8,0,0,0,237.66,18.34Zm-116.29,161a16,16,0,0,1-22.62,0L76.69,157.25a16,16,0,0,1,0-22.62L100,111.31,144.69,156Zm57.94-57.94L156,144.69,111.31,100l23.32-23.31a16,16,0,0,1,22.62,0l22.06,22A16,16,0,0,1,179.31,121.37ZM88.57,35A8,8,0,0,1,103.43,29l8,20A8,8,0,0,1,96.57,55ZM24.57,93A8,8,0,0,1,35,88.57l20,8A8,8,0,0,1,49,111.43l-20-8A8,8,0,0,1,24.57,93ZM231.43,163a8,8,0,0,1-10.4,4.46l-20-8A8,8,0,1,1,207,144.57l20,8A8,8,0,0,1,231.43,163Zm-64,58.06A8,8,0,0,1,152.57,227l-8-20A8,8,0,0,1,159.43,201Z"/></symbol><symbol id="i-ok" viewBox="0 0 256 256"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></symbol><symbol id="i-warn" viewBox="0 0 256 256"><path d="M236.8,188.09,149.35,36.22h0a24.76,24.76,0,0,0-42.7,0L19.2,188.09a23.51,23.51,0,0,0,0,23.72A24.35,24.35,0,0,0,40.55,224h174.9a24.35,24.35,0,0,0,21.33-12.19A23.51,23.51,0,0,0,236.8,188.09ZM222.93,203.8a8.5,8.5,0,0,1-7.48,4.2H40.55a8.5,8.5,0,0,1-7.48-4.2,7.59,7.59,0,0,1,0-7.72L120.52,44.21a8.75,8.75,0,0,1,15,0l87.45,151.87A7.59,7.59,0,0,1,222.93,203.8ZM120,144V104a8,8,0,0,1,16,0v40a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,180Z"/></symbol><symbol id="i-x" viewBox="0 0 256 256"><path d="M165.66,101.66,139.31,128l26.35,26.34a8,8,0,0,1-11.32,11.32L128,139.31l-26.34,26.35a8,8,0,0,1-11.32-11.32L116.69,128,90.34,101.66a8,8,0,0,1,11.32-11.32L128,116.69l26.34-26.35a8,8,0,0,1,11.32,11.32ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></symbol><symbol id="i-grid" viewBox="0 0 256 256"><path d="M200,40H56A16,16,0,0,0,40,56V200a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,80H136V56h64ZM120,56v64H56V56ZM56,136h64v64H56Zm144,64H136V136h64v64Z"/></symbol><symbol id="i-enum" viewBox="0 0 256 256"><path d="M230.91,172A8,8,0,0,1,228,182.91l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,36,169.09l92,53.65,92-53.65A8,8,0,0,1,230.91,172ZM220,121.09l-92,53.65L36,121.09A8,8,0,0,0,28,134.91l96,56a8,8,0,0,0,8.06,0l96-56A8,8,0,1,0,220,121.09ZM24,80a8,8,0,0,1,4-6.91l96-56a8,8,0,0,1,8.06,0l96,56a8,8,0,0,1,0,13.82l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,24,80Zm23.88,0L128,126.74,208.12,80,128,33.26Z"/></symbol><symbol id="i-web" viewBox="0 0 256 256"><path d="M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm88,104a87.61,87.61,0,0,1-3.33,24H174.16a157.44,157.44,0,0,0,0-48h38.51A87.61,87.61,0,0,1,216,128ZM102,168H154a115.11,115.11,0,0,1-26,45A115.27,115.27,0,0,1,102,168Zm-3.9-16a140.84,140.84,0,0,1,0-48h59.88a140.84,140.84,0,0,1,0,48ZM40,128a87.61,87.61,0,0,1,3.33-24H81.84a157.44,157.44,0,0,0,0,48H43.33A87.61,87.61,0,0,1,40,128ZM154,88H102a115.11,115.11,0,0,1,26-45A115.27,115.27,0,0,1,154,88Zm52.33,0H170.71a135.28,135.28,0,0,0-22.3-45.6A88.29,88.29,0,0,1,206.37,88ZM107.59,42.4A135.28,135.28,0,0,0,85.29,88H49.63A88.29,88.29,0,0,1,107.59,42.4ZM49.63,168H85.29a135.28,135.28,0,0,0,22.3,45.6A88.29,88.29,0,0,1,49.63,168Zm98.78,45.6a135.28,135.28,0,0,0,22.3-45.6h35.66A88.29,88.29,0,0,1,148.41,213.6Z"/></symbol><symbol id="i-flow" viewBox="0 0 256 256"><path d="M245.66,74.34l-32-32a8,8,0,0,0-11.32,11.32L220.69,72H208c-49.33,0-61.05,28.12-71.38,52.92-9.38,22.51-16.92,40.59-49.48,42.84a40,40,0,1,0,.1,16c43.26-2.65,54.34-29.15,64.14-52.69C161.41,107,169.33,88,208,88h12.69l-18.35,18.34a8,8,0,0,0,11.32,11.32l32-32A8,8,0,0,0,245.66,74.34ZM48,200a24,24,0,1,1,24-24A24,24,0,0,1,48,200Z"/></symbol><symbol id="i-list" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H128a8,8,0,0,1,0-16h88A8,8,0,0,1,224,128ZM128,72h88a8,8,0,0,0,0-16H128a8,8,0,0,0,0,16Zm88,112H128a8,8,0,0,0,0,16h88a8,8,0,0,0,0-16ZM82.34,42.34,56,68.69,45.66,58.34A8,8,0,0,0,34.34,69.66l16,16a8,8,0,0,0,11.32,0l32-32A8,8,0,0,0,82.34,42.34Zm0,64L56,132.69,45.66,122.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32,0l32-32a8,8,0,0,0-11.32-11.32Zm0,64L56,196.69,45.66,186.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32,0l32-32a8,8,0,0,0-11.32-11.32Z"/></symbol><symbol id="i-vault" viewBox="0 0 256 256"><path d="M216,40H40A16,16,0,0,0,24,56V192a16,16,0,0,0,16,16H56v16a8,8,0,0,0,16,0V208H184v16a8,8,0,0,0,16,0V208h16a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm0,152H40V56H216v64H199.32a48,48,0,1,0,0,16H216v56Zm-50.16-72a16,16,0,1,0,0,16H183a32,32,0,1,1,0-16Z"/></symbol><symbol id="i-bolt" viewBox="0 0 256 256"><path d="M215.79,118.17a8,8,0,0,0-5-5.66L153.18,90.9l14.66-73.33a8,8,0,0,0-13.69-7l-112,120a8,8,0,0,0,3,13l57.63,21.61L88.16,238.43a8,8,0,0,0,13.69,7l112-120A8,8,0,0,0,215.79,118.17ZM109.37,214l10.47-52.38a8,8,0,0,0-5-9.06L62,132.71l84.62-90.66L136.16,94.43a8,8,0,0,0,5,9.06l52.8,19.8Z"/></symbol><symbol id="i-spinner" viewBox="0 0 256 256"><path d="M136,32V64a8,8,0,0,1-16,0V32a8,8,0,0,1,16,0Zm37.25,58.75a8,8,0,0,0,5.66-2.35l22.63-22.62a8,8,0,0,0-11.32-11.32L167.6,77.09a8,8,0,0,0,5.65,13.66ZM224,120H192a8,8,0,0,0,0,16h32a8,8,0,0,0,0-16Zm-45.09,47.6a8,8,0,0,0-11.31,11.31l22.62,22.63a8,8,0,0,0,11.32-11.32ZM128,184a8,8,0,0,0-8,8v32a8,8,0,0,0,16,0V192A8,8,0,0,0,128,184ZM77.09,167.6,54.46,190.22a8,8,0,0,0,11.32,11.32L88.4,178.91A8,8,0,0,0,77.09,167.6ZM72,128a8,8,0,0,0-8-8H32a8,8,0,0,0,0,16H64A8,8,0,0,0,72,128ZM65.78,54.46A8,8,0,0,0,54.46,65.78L77.09,88.4A8,8,0,0,0,88.4,77.09Z"/></symbol><symbol id="i-caret" viewBox="0 0 256 256"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></symbol><symbol id="i-csv" viewBox="0 0 256 256"><path d="M48,180c0,11,7.18,20,16,20a14.24,14.24,0,0,0,10.22-4.66A8,8,0,0,1,85.78,206.4,30.06,30.06,0,0,1,64,216c-17.65,0-32-16.15-32-36s14.35-36,32-36a30.06,30.06,0,0,1,21.78,9.6,8,8,0,0,1-11.56,11.06A14.24,14.24,0,0,0,64,160C55.18,160,48,169,48,180Zm79.6-8.69c-4-1.16-8.14-2.35-10.45-3.84-1.25-.81-1.23-1-1.12-1.9a4.57,4.57,0,0,1,2-3.67c4.6-3.12,15.34-1.73,19.82-.56A8,8,0,0,0,142,145.86c-2.12-.55-21-5.22-32.84,2.76a20.58,20.58,0,0,0-9,14.95c-2,15.88,13.65,20.41,23,23.11,12.06,3.49,13.12,4.92,12.78,7.59-.31,2.41-1.26,3.34-2.14,3.93-4.6,3.06-15.17,1.56-19.55.36A8,8,0,0,0,109.94,214a61.34,61.34,0,0,0,15.19,2c5.82,0,12.3-1,17.49-4.46a20.82,20.82,0,0,0,9.19-15.23C154,179,137.49,174.17,127.6,171.31Zm83.09-26.84a8,8,0,0,0-10.23,4.84L188,184.21l-12.47-34.9a8,8,0,0,0-15.07,5.38l20,56a8,8,0,0,0,15.07,0l20-56A8,8,0,0,0,210.69,144.47ZM216,88v24a8,8,0,0,1-16,0V96H152a8,8,0,0,1-8-8V40H56v72a8,8,0,0,1-16,0V40A16,16,0,0,1,56,24h96a8,8,0,0,1,5.66,2.34l56,56A8,8,0,0,1,216,88Zm-27.31-8L160,51.31V80Z"/></symbol></svg>
+
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <span class="mark"><svg class="ic"><use href="#i-crosshair"/></svg></span>
+      <b>RED&#8209;TEAM&nbsp;CONSOLE</b><span>operator</span>
+    </div>
+    <div class="grow"></div>
+    <div class="topacts" id="topacts"></div>
+  </header>
+  <div class="wrap">
+    <aside>
+      <div class="eyebrow"><svg class="ic"><use href="#i-plus"/></svg> New engagement</div>
+      <input id="name" placeholder="engagement name">
+      <textarea id="scope" placeholder="scope — one per line&#10;10.10.10.0/24&#10;*.acme.test"></textarea>
+      <button class="btn primary block" onclick="createEng()"><svg class="ic"><use href="#i-plus"/></svg> Create</button>
+      <div class="eyebrow" style="margin-top:14px"><svg class="ic"><use href="#i-grid"/></svg> Engagements</div>
+      <div id="englist" style="display:flex;flex-direction:column;gap:6px"></div>
+    </aside>
+    <main id="main">
+      <div class="placeholder" id="splash" style="grid-column:1/-1">
+        <svg class="ic"><use href="#i-crosshair"/></svg>
+        <div>Create or pick an engagement to begin.</div>
+      </div>
+    </main>
+  </div>
+</div>
+<div id="runmsg"></div>
+
 <script src="/web/vendor/cytoscape.min.js"></script>
 <script>
 const api = (p, o) => fetch("/api" + p, o).then(async r => {
@@ -68,337 +238,524 @@ const api = (p, o) => fetch("/api" + p, o).then(async r => {
   if (!r.ok) throw new Error(j.detail || r.statusText);
   return j;
 });
-let active = null;
+let active = null, phase = "overview", lastAp = {paths: []};
+const $ = id => document.getElementById(id);
+function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+const icon = n => `<svg class="ic"><use href="#i-${n}"/></svg>`;
+const badge = s => `<span class="badge b-${s||'unknown'}">${esc((s||'—').toUpperCase())}</span>`;
 
-async function createEng() {
-  const name = document.getElementById("name").value.trim();
-  if (!name) return;
-  const scope = document.getElementById("scope").value.split("\n").map(s => s.trim()).filter(Boolean);
-  const e = await api("/engagements", {
-    method: "POST", headers: {"content-type": "application/json"},
-    body: JSON.stringify({name, scope})
-  });
-  document.getElementById("name").value = "";
-  document.getElementById("scope").value = "";
+function toast(msg, ok){
+  const el = document.createElement("div");
+  el.className = "toast " + (ok ? "ok" : "bad");
+  el.innerHTML = icon(ok ? "ok" : "x") + "<span>" + msg + "</span>";
+  $("runmsg").appendChild(el);
+  setTimeout(() => el.remove(), ok ? 4200 : 7000);
+}
+
+async function createEng(){
+  const name = $("name").value.trim(); if (!name) return;
+  const scope = $("scope").value.split("\n").map(s=>s.trim()).filter(Boolean);
+  const e = await api("/engagements", {method:"POST", headers:{"content-type":"application/json"},
+    body: JSON.stringify({name, scope})});
+  $("name").value = ""; $("scope").value = "";
   await loadList(); select(e.id);
 }
 
-async function loadList() {
+async function loadList(){
   const list = await api("/engagements");
-  document.getElementById("englist").innerHTML = list.map(e =>
+  $("englist").innerHTML = list.map(e =>
     `<div class="eng ${e.id===active?'active':''}" onclick="select(${e.id})">
-       ${esc(e.name)}<small>#${e.id} · ${e.scope.length} scope entries</small></div>`).join("")
-    || `<div class="muted">none yet</div>`;
+       <b>${esc(e.name)}</b><small>#${e.id} · ${e.scope.length} scope ${e.scope.length===1?'entry':'entries'}</small></div>`
+  ).join("") || `<div class="dim" style="padding:8px 2px">none yet</div>`;
 }
 
-async function select(id) {
-  active = id; await loadList();
+// kill-chain phases -> nav rail. Each panel carries data-phase.
+const PHASES = [
+  ["overview","grid","Overview"],
+  ["recon","recon","Recon"],
+  ["findings","list","Findings"],
+  ["vuln","vuln","Vulnerabilities"],
+  ["web","web","Web app"],
+  ["foothold","key","Foothold"],
+  ["identity","graph","Identity / AD"],
+  ["postex","postex","Post-exploitation"],
+  ["loot","loot","Loot"],
+  ["persist","persist","Persistence"],
+  ["attack","attack","ATT&CK"],
+  ["timeline","timeline","Timeline"],
+];
+function showPhase(p){
+  phase = p;
+  document.querySelectorAll(".navbtn").forEach(b => b.classList.toggle("active", b.dataset.go===p));
+  document.querySelectorAll("[data-panel]").forEach(el => el.classList.toggle("hide", el.dataset.phase!==p));
+  if (p === "identity") drawGraph(lastAp);   // Cytoscape must size against a visible container
+}
+
+async function select(id){
+  active = id; phase = "overview"; await loadList();
   const e = await api("/engagements/" + id);
-  document.getElementById("detail").innerHTML = `
-    <h2>${esc(e.name)} <span class="pill">#${e.id}</span>
-      <button style="width:auto;float:right" onclick="window.open('/api/engagements/${e.id}/report','_blank')">Report ↗</button>
-      <button style="width:auto;float:right;margin-right:6px" onclick="window.open('/api/engagements/${e.id}/export.json','_blank')">JSON ↓</button>
-      <button style="width:auto;float:right;margin-right:6px" onclick="window.open('/api/engagements/${e.id}/findings.csv','_blank')">CSV ↓</button>
-      <button style="width:auto;float:right;margin-right:6px" onclick="verifyLog(${e.id})">Verify log</button></h2>
-    <div class="muted" style="margin-bottom:12px">scope: ${e.scope.map(esc).join(", ") || "—"}</div>
-    <div class="row">
-      <select id="tool" style="max-width:150px">
-        <optgroup label="Recon">
-          <option value="nmap">nmap</option><option value="masscan">masscan</option>
-          <option value="subfinder">subfinder</option><option value="dnsx">dnsx</option>
-          <option value="httpx">httpx</option><option value="whatweb">whatweb</option>
-          <option value="nuclei">nuclei</option><option value="ffuf">ffuf</option>
-          <option value="gowitness">gowitness</option>
-        </optgroup>
-        <optgroup label="Enumeration">
-          <option value="nikto">nikto</option><option value="enum4linux">enum4linux-ng</option>
-          <option value="testssl">testssl</option><option value="smbmap">smbmap</option>
-          <option value="snmp">snmp</option>
-        </optgroup>
-        <optgroup label="Web app">
-          <option value="feroxbuster">feroxbuster</option><option value="wpscan">wpscan</option>
-          <option value="arjun">arjun (params)</option>
-          <option value="sqlmap">sqlmap ⚠ write</option><option value="dalfox">dalfox ⚠ write</option>
-        </optgroup>
-        <optgroup label="Foothold / AD">
-          <option value="netexec">netexec (creds)</option>
-          <option value="kerbrute">kerbrute ⚠ spray</option>
-          <option value="getuserspns">GetUserSPNs (roast)</option>
-          <option value="getnpusers">GetNPUsers (asrep)</option>
-        </optgroup>
-      </select>
-      <input id="target" placeholder="target (in scope), e.g. 10.10.10.5 or http://web.acme.test">
-      <label class="muted" style="display:flex;align-items:center;gap:4px;white-space:nowrap">
-        <input type="checkbox" id="sample" style="width:auto" checked> sample</label>
-      <label class="muted" style="display:flex;align-items:center;gap:4px;white-space:nowrap" title="required for a live write/active test (sqlmap, dalfox)">
-        <input type="checkbox" id="approve" style="width:auto"> approve write</label>
-      <button class="primary" style="max-width:90px" onclick="runTool()">Run</button>
-    </div>
-    <div class="row">
-      <input id="wordlist" placeholder="ffuf wordlist path — live runs only">
-    </div>
-    <div class="row">
-      <select id="proto" style="max-width:90px">
-        <option>smb</option><option>winrm</option><option>ssh</option><option>ldap</option><option>mssql</option>
-      </select>
-      <input id="creds" placeholder="netexec creds to TEST — live only, user:pass per line (never stored)">
-    </div>
-    <div class="row">
-      <button style="width:auto" onclick="ingestWeb('secretsdump')">Import secretsdump ↓</button>
-      <button style="width:auto" onclick="ingestWeb('responder')">Import Responder ↓</button>
-      <span class="muted" style="align-self:center">imports record identities only — never hashes/passwords</span>
-    </div>
-    <div class="row">
-      <button style="width:auto" onclick="ingestWeb('ldapdomaindump')">Import ldapdomaindump ↓</button>
-      <button style="width:auto" onclick="ingestWeb('pingcastle')">Import PingCastle ↓</button>
-      <button style="width:auto" onclick="ingestWeb('hashcat')">Import hashcat potfile ↓</button>
-    </div>
-    <div class="row">
-      <button style="width:auto" onclick="ingestWeb('scoutsuite')">Import ScoutSuite ↓</button>
-      <button style="width:auto" onclick="ingestWeb('prowler')">Import Prowler ↓</button>
-      <button style="width:auto" onclick="ingestWeb('trivy')">Import Trivy ↓</button>
-      <span class="muted" style="align-self:center">cloud &amp; container</span>
-    </div>
-    <div id="runmsg"></div>
-    <div id="work"></div>
-    <h2>Vulnerabilities
-      <button style="width:auto;float:right" onclick="correlate()">Correlate CVEs ⚙</button>
-      <button style="width:auto;float:right;margin-right:6px" onclick="ingestWeb('nessus')">Import Nessus ↓</button></h2>
-    <div id="vulns" class="muted">run nmap, then correlate discovered service versions against known CVEs</div>
-    <h2>Loot</h2>
-    <div class="row">
-      <input id="l_name" placeholder="artefact name" style="max-width:220px">
-      <input id="l_host" placeholder="host" style="max-width:120px">
-      <input id="l_kind" placeholder="kind (file / screenshot / hashes)">
-      <button class="primary" style="max-width:80px" onclick="logLoot()">Log</button>
-    </div>
-    <div id="loot" class="muted">log captured artefacts (files, screenshots, dumps)</div>
-    <h2>Web endpoints <span class="pill">web</span>
-      <button style="width:auto;float:right" onclick="ingestWeb('zap')">Import ZAP ↓</button>
-      <button style="width:auto;float:right;margin-right:6px" onclick="ingestWeb('openapi')">Import OpenAPI ↓</button></h2>
-    <div id="endpoints" class="muted">import an OpenAPI spec (→ endpoints) or run arjun; Import ZAP adds its alerts to findings</div>
-    <h2>AD graph <span class="pill">priv-esc / lateral</span>
-      <button style="width:auto;float:right" onclick="ingestCertipy()">Load ADCS ↓</button>
-      <button style="width:auto;float:right;margin-right:6px" onclick="ingestSample()">Load sample AD ↓</button></h2>
-    <div class="muted" style="font-size:12px;margin-bottom:4px">
-      <span style="color:#ffd700">●</span> owned &nbsp; <span style="color:#f85149">●</span> high-value &nbsp;
-      <span style="color:#e6c07b">▢</span> group &nbsp; <span style="color:#8bbf8b">▭</span> computer &nbsp;
-      <span style="color:#f85149">━</span> attack-path edge</div>
-    <div id="cy" style="height:380px;border:1px solid #30363d;border-radius:8px;background:#0d1117;margin-bottom:10px"></div>
-    <h2>Attack paths</h2>
-    <div id="paths" class="muted">ingest AD data; owned principals come from validated credentials</div>
-    <h2>Persistence cleanup <span class="pill">persist</span></h2>
-    <div id="cleanup"></div>
-    <div class="row">
-      <input id="p_mech" placeholder="what was placed on the target (your label)" style="max-width:280px">
-      <input id="p_host" placeholder="host" style="max-width:120px">
-      <input id="p_id" placeholder="identifier / name (to find it at cleanup)">
-      <button class="primary" style="max-width:80px" onclick="logPersist()">Log</button>
-    </div>
-    <div id="persist" class="muted">log anything you place on a target so it gets removed before the engagement closes</div>
-    <h2>MITRE ATT&CK <span class="pill">coverage</span></h2>
-    <div id="attack" class="muted">techniques observed across findings, AD edges and recorded actions</div>
-    <h2>Timeline</h2><div id="timeline"></div>`;
+  const scopeChips = e.scope.map(s=>`<span class="scopechip">${esc(s)}</span>`).join("") ||
+    `<span class="dim">no scope set</span>`;
+  $("topacts").innerHTML = `
+    <button class="btn sm" onclick="verifyLog(${e.id})">${icon("verify")} Verify log</button>
+    <button class="btn sm" onclick="dl(${e.id},'findings.csv')">${icon("csv")} CSV</button>
+    <button class="btn sm" onclick="dl(${e.id},'export.json')">${icon("download")} JSON</button>
+    <button class="btn sm gold" onclick="dl(${e.id},'report')">${icon("report")} Report</button>`;
+
+  const rail = PHASES.map(([p,ic,label],i)=>
+    `<button class="navbtn ${p===phase?'active':''}" data-go="${p}" onclick="showPhase('${p}')">
+       ${icon(ic)}<span>${label}</span><span class="ct" id="ct-${p}"></span></button>`
+  ).join("");
+
+  $("main").innerHTML = `
+    <nav class="rail"><div class="seclbl">Kill chain</div>${rail}</nav>
+    <div class="content">
+      <div class="scopebar">
+        <h1 style="font-size:20px;margin:0;font-weight:700">${esc(e.name)}</h1>
+        <span class="pill">#${e.id}</span>
+        ${icon("shield")}<span class="dim" style="font-size:12px">scope</span>${scopeChips}
+      </div>
+
+      <!-- OVERVIEW -->
+      <div data-panel data-phase="overview">
+        <div id="ov"></div>
+        <div class="card">
+          <div class="ch">${icon("timeline")} Recent activity</div>
+          <div id="ov-events"></div>
+        </div>
+      </div>
+
+      <!-- RECON -->
+      <div data-panel data-phase="recon" class="hide">
+        <div class="panel-h">${icon("recon")}<h2>Recon &amp; scanning</h2><span class="phase-tag">live · scope-gated</span></div>
+        <p class="panel-sub">Orchestrate a tool against an in-scope target. Sample mode replays saved output so it runs with no tools installed; untick for a live run.</p>
+        <div class="card">
+          <div class="ch">${icon("run")} Run tool</div>
+          <div class="row mb">
+            <select id="tool" style="max-width:190px">
+              <optgroup label="Recon"><option value="nmap">nmap</option><option value="masscan">masscan</option>
+                <option value="subfinder">subfinder</option><option value="dnsx">dnsx</option>
+                <option value="httpx">httpx</option><option value="whatweb">whatweb</option>
+                <option value="nuclei">nuclei</option><option value="ffuf">ffuf</option>
+                <option value="gowitness">gowitness</option></optgroup>
+              <optgroup label="Enumeration"><option value="nikto">nikto</option>
+                <option value="enum4linux">enum4linux-ng</option><option value="testssl">testssl</option>
+                <option value="smbmap">smbmap</option><option value="snmp">snmp</option></optgroup>
+              <optgroup label="Web app"><option value="feroxbuster">feroxbuster</option>
+                <option value="wpscan">wpscan</option><option value="arjun">arjun (params)</option>
+                <option value="sqlmap">sqlmap ⚠ write</option><option value="dalfox">dalfox ⚠ write</option></optgroup>
+              <optgroup label="Foothold / AD"><option value="netexec">netexec (creds)</option>
+                <option value="kerbrute">kerbrute ⚠ spray</option>
+                <option value="getuserspns">GetUserSPNs (roast)</option>
+                <option value="getnpusers">GetNPUsers (asrep)</option></optgroup>
+            </select>
+            <input id="target" placeholder="target (in scope) — 10.10.10.5 or http://web.acme.test" style="flex:1;min-width:220px">
+            <label class="chk"><input type="checkbox" id="sample" checked> sample</label>
+            <label class="chk" title="required for a live write/active test (sqlmap, dalfox, spray)"><input type="checkbox" id="approve"> approve write</label>
+            <button class="btn primary" onclick="runTool()">${icon("run")} Run</button>
+          </div>
+          <div class="row mb"><input id="wordlist" placeholder="ffuf/content wordlist path — live runs only"></div>
+          <div class="row">
+            <select id="proto" style="max-width:110px"><option>smb</option><option>winrm</option><option>ssh</option><option>ldap</option><option>mssql</option></select>
+            <input id="creds" placeholder="netexec creds to TEST — live only, user:pass per line (never stored)" style="flex:1;min-width:220px">
+          </div>
+        </div>
+        <div class="card"><div class="ch">${icon("tree")} Hosts &amp; services <span class="act"></span></div><div id="hosts"></div></div>
+      </div>
+
+      <!-- FINDINGS -->
+      <div data-panel data-phase="findings" class="hide">
+        <div class="panel-h">${icon("list")}<h2>Findings</h2><span class="phase-tag">all tools</span></div>
+        <p class="panel-sub">Every observation across recon, enumeration, web, credential and AD tooling, highest severity first.</p>
+        <div class="card pad0"><div id="findings"></div></div>
+      </div>
+
+      <!-- VULNERABILITIES -->
+      <div data-panel data-phase="vuln" class="hide">
+        <div class="panel-h">${icon("vuln")}<h2>Vulnerabilities</h2><span class="phase-tag">CVE · CVSS</span></div>
+        <p class="panel-sub">Correlate discovered service versions against known CVEs, or import an enterprise / container scan.</p>
+        <div class="card">
+          <div class="ch">${icon("flow")} Correlate &amp; import
+            <span class="act">
+              <button class="btn sm" onclick="correlate()">${icon("flow")} Correlate CVEs</button>
+              <button class="btn sm" onclick="ingestWeb('nessus')">${icon("download")} Nessus</button>
+              <button class="btn sm" onclick="ingestWeb('trivy')">${icon("download")} Trivy</button>
+              <button class="btn sm" onclick="ingestWeb('scoutsuite')">${icon("download")} ScoutSuite</button>
+              <button class="btn sm" onclick="ingestWeb('prowler')">${icon("download")} Prowler</button>
+            </span></div>
+          <div id="vulns"></div>
+        </div>
+      </div>
+
+      <!-- WEB -->
+      <div data-panel data-phase="web" class="hide">
+        <div class="panel-h">${icon("web")}<h2>Web application</h2><span class="phase-tag">endpoints</span></div>
+        <p class="panel-sub">Model the attack surface: import an OpenAPI spec or a ZAP/Burp export, or run arjun for parameters.</p>
+        <div class="card">
+          <div class="ch">${icon("endpoint")} Endpoints
+            <span class="act">
+              <button class="btn sm" onclick="ingestWeb('openapi')">${icon("download")} OpenAPI</button>
+              <button class="btn sm" onclick="ingestWeb('zap')">${icon("download")} ZAP / Burp</button>
+            </span></div>
+          <div id="endpoints"></div>
+        </div>
+      </div>
+
+      <!-- FOOTHOLD -->
+      <div data-panel data-phase="foothold" class="hide">
+        <div class="panel-h">${icon("key")}<h2>Foothold &amp; credentials</h2><span class="phase-tag">identity only</span></div>
+        <p class="panel-sub">Validated credentials — which account works where. No passwords or hashes are ever stored. A validated account becomes an owned graph node and an attack-path start point.</p>
+        <div class="card">
+          <div class="ch">${icon("cred")} Credential imports
+            <span class="act">
+              <button class="btn sm" onclick="ingestWeb('secretsdump')">${icon("download")} secretsdump</button>
+              <button class="btn sm" onclick="ingestWeb('responder')">${icon("download")} Responder</button>
+              <button class="btn sm" onclick="ingestWeb('hashcat')">${icon("download")} hashcat potfile</button>
+            </span></div>
+          <div class="dim" style="font-size:12px;margin-bottom:12px">imports record identities only — never hashes or passwords</div>
+          <div id="creds"></div>
+        </div>
+      </div>
+
+      <!-- IDENTITY / AD -->
+      <div data-panel data-phase="identity" class="hide">
+        <div class="panel-h">${icon("graph")}<h2>Identity &amp; attack paths</h2><span class="phase-tag">priv-esc · lateral</span></div>
+        <p class="panel-sub">AD collection and ADCS abuse, ingested as a graph. Owned principals (from validated credentials) seed BFS attack paths to high-value targets.</p>
+        <div class="card">
+          <div class="ch">${icon("graph")} Identity graph
+            <span class="act">
+              <button class="btn sm" onclick="ingestSample()">${icon("download")} Sample AD</button>
+              <button class="btn sm" onclick="ingestCertipy()">${icon("download")} ADCS</button>
+              <button class="btn sm" onclick="ingestWeb('ldapdomaindump')">${icon("download")} ldapdomaindump</button>
+              <button class="btn sm" onclick="ingestWeb('pingcastle')">${icon("download")} PingCastle</button>
+            </span></div>
+          <div class="legend">
+            <span><i class="sw" style="background:#ffd700"></i> owned</span>
+            <span><i class="sw" style="background:#30506a;border:2px solid #f85149"></i> high-value</span>
+            <span><i class="sw" style="background:#e6c07b;border-radius:50%"></i> group</span>
+            <span><i class="sw" style="background:#8bbf8b"></i> computer</span>
+            <span><i class="sw" style="background:#f85149;height:3px;border-radius:2px"></i> attack-path edge</span>
+          </div>
+          <div id="cy"></div>
+        </div>
+        <div class="card"><div class="ch">${icon("path")} Attack paths</div><div id="paths"></div></div>
+      </div>
+
+      <!-- POST-EX -->
+      <div data-panel data-phase="postex" class="hide">
+        <div class="panel-h">${icon("postex")}<h2>Post-exploitation</h2><span class="phase-tag">document only</span></div>
+        <p class="panel-sub">The console tracks operator-run sessions for situational awareness — it never launches exploitation or generates payloads. Import your own tool output after the fact.</p>
+        <div class="card">
+          <div class="ch">${icon("terminal")} Session &amp; enum imports
+            <span class="act">
+              <button class="btn sm" onclick="ingestWeb('linpeas')">${icon("download")} linpeas / winpeas</button>
+              <button class="btn sm" onclick="ingestWeb('sliver')">${icon("download")} Sliver C2</button>
+              <button class="btn sm" onclick="ingestWeb('msfloot')">${icon("download")} Metasploit loot</button>
+            </span></div>
+          <div class="dim" style="font-size:12px;margin-bottom:12px">linpeas → priv-esc leads · Sliver → active-session records · MSF loot → artefact references (captured content is never extracted)</div>
+          <div id="postex"></div>
+        </div>
+      </div>
+
+      <!-- LOOT -->
+      <div data-panel data-phase="loot" class="hide">
+        <div class="panel-h">${icon("loot")}<h2>Loot</h2><span class="phase-tag">artefacts</span></div>
+        <p class="panel-sub">A register of captured artefacts — files, screenshots, dumps. References only; no secret material is stored.</p>
+        <div class="card">
+          <div class="row mb">
+            <input id="l_name" placeholder="artefact name" style="max-width:240px">
+            <input id="l_host" placeholder="host" style="max-width:130px">
+            <input id="l_kind" placeholder="kind (file / screenshot / hashes)" style="flex:1;min-width:160px">
+            <button class="btn primary" onclick="logLoot()">${icon("plus")} Log</button>
+          </div>
+          <div id="loot"></div>
+        </div>
+      </div>
+
+      <!-- PERSISTENCE -->
+      <div data-panel data-phase="persist" class="hide">
+        <div class="panel-h">${icon("persist")}<h2>Persistence cleanup</h2><span class="phase-tag">logbook</span></div>
+        <p class="panel-sub">A cleanup register, not a planter. Log anything placed on a target so it is removed before the engagement closes — the report flags anything left behind.</p>
+        <div id="cleanup"></div>
+        <div class="card">
+          <div class="row mb">
+            <input id="p_mech" placeholder="what was placed on the target (your label)" style="flex:1;min-width:240px">
+            <input id="p_host" placeholder="host" style="max-width:130px">
+            <input id="p_id" placeholder="identifier / name (to find it at cleanup)" style="flex:1;min-width:180px">
+            <button class="btn primary" onclick="logPersist()">${icon("pin")} Log</button>
+          </div>
+          <div id="persist"></div>
+        </div>
+      </div>
+
+      <!-- ATT&CK -->
+      <div data-panel data-phase="attack" class="hide">
+        <div class="panel-h">${icon("attack")}<h2>MITRE ATT&amp;CK coverage</h2><span class="phase-tag">mapped</span></div>
+        <p class="panel-sub">Techniques observed across findings, AD edges and recorded actions.</p>
+        <div class="card pad0"><div id="attack"></div></div>
+      </div>
+
+      <!-- TIMELINE -->
+      <div data-panel data-phase="timeline" class="hide">
+        <div class="panel-h">${icon("timeline")}<h2>Timeline</h2><span class="phase-tag">tamper-evident</span></div>
+        <p class="panel-sub">An append-only, hash-chained log of every action. Use “Verify log” to prove it has not been altered.</p>
+        <div class="card"><div id="timeline"></div></div>
+      </div>
+    </div>`;
+  showPhase("overview");
   refresh();
 }
 
-async function runTool() {
+async function runTool(){
   const body = {
-    tool: document.getElementById("tool").value,
-    target: document.getElementById("target").value.trim(),
-    use_sample: document.getElementById("sample").checked,
-    wordlist: document.getElementById("wordlist").value.trim() || null,
-    creds: document.getElementById("creds").value.trim() || null,
-    protocol: document.getElementById("proto").value || null,
-    approved: document.getElementById("approve").checked,
+    tool: $("tool").value, target: $("target").value.trim(),
+    use_sample: $("sample").checked, wordlist: $("wordlist").value.trim() || null,
+    creds: $("creds").value.trim() || null, protocol: $("proto").value || null,
+    approved: $("approve").checked,
   };
-  const msg = document.getElementById("runmsg");
   try {
-    const r = await api(`/engagements/${active}/run`, {
-      method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
-    msg.innerHTML = `<div class="muted">✓ ${r.tool} (${r.source}): ${esc(r.summary)}</div>`;
-  } catch (e) {
-    msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`;
-  }
+    const r = await api(`/engagements/${active}/run`, {method:"POST",
+      headers:{"content-type":"application/json"}, body: JSON.stringify(body)});
+    toast(`${esc(r.tool)} (${r.source}) — ${esc(r.summary)}`, true);
+  } catch(e){ toast(esc(e.message), false); }
   refresh();
 }
 
-async function ingest(kind) {
-  const msg = document.getElementById("runmsg");
+async function ingest(kind){
   try {
-    const c = await api(`/engagements/${active}/ingest`, {
-      method: "POST", headers: {"content-type": "application/json"},
-      body: JSON.stringify({kind, source: "sample"})});
-    msg.innerHTML = kind === "certipy"
-      ? `<div class="muted">✓ ADCS ingest: ${c.edges_added} ESC edges, ${c.findings_added} findings</div>`
-      : `<div class="muted">✓ AD ingest: ${c.nodes} nodes, ${c.edges} edges, ${c.owned} owned, ${c.high_value} high-value</div>`;
-  } catch (e) { msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+    const c = await api(`/engagements/${active}/ingest`, {method:"POST",
+      headers:{"content-type":"application/json"}, body: JSON.stringify({kind, source:"sample"})});
+    toast(kind==="certipy"
+      ? `ADCS: ${c.edges_added} ESC edges, ${c.findings_added} findings`
+      : `AD graph: ${c.nodes} nodes, ${c.edges} edges, ${c.owned} owned, ${c.high_value} high-value`, true);
+  } catch(e){ toast(esc(e.message), false); }
   refresh();
 }
 const ingestSample = () => ingest("bloodhound");
 const ingestCertipy = () => ingest("certipy");
 
-async function ingestWeb(kind) {
-  const msg = document.getElementById("runmsg");
+async function ingestWeb(kind){
   try {
-    const r = await api(`/engagements/${active}/ingest`, {
-      method: "POST", headers: {"content-type": "application/json"},
-      body: JSON.stringify({kind, source: "sample"})});
-    const n = kind === "openapi" ? r.endpoints_added + " endpoints"
-      : (kind === "nessus" || kind === "trivy") ? r.vulns_added + " vulnerabilities"
-      : (kind === "secretsdump" || kind === "responder") ? r.credentials_added + " accounts"
+    const r = await api(`/engagements/${active}/ingest`, {method:"POST",
+      headers:{"content-type":"application/json"}, body: JSON.stringify({kind, source:"sample"})});
+    const n = kind==="openapi" ? r.endpoints_added + " endpoints"
+      : (kind==="nessus"||kind==="trivy") ? r.vulns_added + " vulnerabilities"
+      : (kind==="secretsdump"||kind==="responder") ? r.credentials_added + " accounts"
+      : kind==="msfloot" ? r.loot_added + " loot items"
       : r.findings_added + " findings";
-    msg.innerHTML = `<div class="muted">✓ ${n} imported</div>`;
-  } catch (e) { msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+    toast(`${n} imported`, true);
+  } catch(e){ toast(esc(e.message), false); }
   refresh();
 }
 
-async function logPersist() {
-  const mechanism = document.getElementById("p_mech").value.trim();
-  if (!mechanism) return;
+async function logPersist(){
+  const mechanism = $("p_mech").value.trim(); if (!mechanism) return;
   try {
-    await api(`/engagements/${active}/persistence`, {
-      method: "POST", headers: {"content-type": "application/json"},
-      body: JSON.stringify({mechanism, host: document.getElementById("p_host").value.trim() || null,
-        identifier: document.getElementById("p_id").value.trim() || null})});
-    ["p_mech", "p_host", "p_id"].forEach(i => document.getElementById(i).value = "");
-  } catch (e) { document.getElementById("runmsg").innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+    await api(`/engagements/${active}/persistence`, {method:"POST",
+      headers:{"content-type":"application/json"},
+      body: JSON.stringify({mechanism, host:$("p_host").value.trim()||null, identifier:$("p_id").value.trim()||null})});
+    ["p_mech","p_host","p_id"].forEach(i=>$(i).value="");
+    toast("persistence item logged — remember to clean up", true);
+  } catch(e){ toast(esc(e.message), false); }
   refresh();
 }
-async function markRemoved(pid) {
-  await api(`/engagements/${active}/persistence/${pid}/removed`, {method: "POST"}).catch(() => {});
+async function markRemoved(pid){
+  await api(`/engagements/${active}/persistence/${pid}/removed`, {method:"POST"}).catch(()=>{});
   refresh();
 }
-async function verifyLog(id) {
-  const msg = document.getElementById("runmsg");
+async function logLoot(){
+  const name = $("l_name").value.trim(); if (!name) return;
+  try {
+    await api(`/engagements/${active}/loot`, {method:"POST", headers:{"content-type":"application/json"},
+      body: JSON.stringify({name, host:$("l_host").value.trim()||null, kind:$("l_kind").value.trim()||null})});
+    ["l_name","l_host","l_kind"].forEach(i=>$(i).value="");
+    toast("loot logged", true);
+  } catch(e){ toast(esc(e.message), false); }
+  refresh();
+}
+async function correlate(){
+  try {
+    const r = await api(`/engagements/${active}/correlate`, {method:"POST"});
+    toast(`${r.matched} known CVE(s) matched`, true);
+  } catch(e){ toast(esc(e.message), false); }
+  refresh();
+}
+async function verifyLog(id){
   try {
     const v = await api(`/engagements/${id}/verify`);
-    msg.innerHTML = v.ok
-      ? `<div class="muted">✓ timeline VERIFIED — ${v.length} events, head ${esc((v.head || "").slice(0, 16))}…</div>`
-      : `<div class="err">✗ timeline BROKEN at event ${v.broken_at} — the log was altered</div>`;
-  } catch (e) { msg.innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
+    v.ok ? toast(`timeline VERIFIED — ${v.length} events, head ${esc((v.head||"").slice(0,16))}…`, true)
+         : toast(`timeline BROKEN at event ${v.broken_at} — the log was altered`, false);
+  } catch(e){ toast(esc(e.message), false); }
 }
-async function correlate() {
-  try {
-    const r = await api(`/engagements/${active}/correlate`, {method: "POST"});
-    document.getElementById("runmsg").innerHTML = `<div class="muted">✓ ${r.matched} known CVE(s) matched</div>`;
-  } catch (e) { document.getElementById("runmsg").innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
-  refresh();
-}
-async function logLoot() {
-  const name = document.getElementById("l_name").value.trim();
-  if (!name) return;
-  try {
-    await api(`/engagements/${active}/loot`, {method: "POST", headers: {"content-type": "application/json"},
-      body: JSON.stringify({name, host: document.getElementById("l_host").value.trim() || null,
-        kind: document.getElementById("l_kind").value.trim() || null})});
-    ["l_name", "l_host", "l_kind"].forEach(i => document.getElementById(i).value = "");
-  } catch (e) { document.getElementById("runmsg").innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }
-  refresh();
-}
+function dl(id, what){ window.open(`/api/engagements/${id}/${what}`, "_blank"); }
 
 let cy = null;
-async function drawGraph(ap) {
-  const cont = document.getElementById("cy");
-  if (!cont || typeof cytoscape === "undefined") return;
-  const g = await api(`/engagements/${active}/graph`).catch(() => ({nodes: [], edges: []}));
-  if (!g.nodes.length && !g.edges.length) { if (cy) { cy.destroy(); cy = null; } cont.innerHTML =
-    '<div class="muted" style="padding:20px">no graph yet — Load sample AD</div>'; return; }
-  const pe = new Set();   // edges on an attack path: "src|etype|dst"
-  (ap.paths || []).forEach(p => { for (let i = 1; i < p.path.length; i += 2) pe.add(p.path[i-1]+"|"+p.path[i]+"|"+p.path[i+1]); });
+async function drawGraph(ap){
+  const cont = $("cy"); if (!cont || typeof cytoscape==="undefined") return;
+  const g = await api(`/engagements/${active}/graph`).catch(()=>({nodes:[],edges:[]}));
+  if (!g.nodes.length && !g.edges.length){ if (cy){cy.destroy();cy=null;}
+    cont.innerHTML = '<div class="placeholder" style="height:100%">'+icon("graph")+'<div>no graph yet — import Sample AD</div></div>'; return; }
+  const pe = new Set();
+  (ap.paths||[]).forEach(p=>{ for(let i=1;i<p.path.length;i+=2) pe.add(p.path[i-1]+"|"+p.path[i]+"|"+p.path[i+1]); });
   const nodes = new Map();
-  g.nodes.forEach(n => nodes.set(n.name, n));
-  g.edges.forEach(e => { [e.src, e.dst].forEach(x => { if (!nodes.has(x)) nodes.set(x, {name: x, ntype: "?", high_value: 0, owned: 0}); }); });
+  g.nodes.forEach(n=>nodes.set(n.name,n));
+  g.edges.forEach(e=>{[e.src,e.dst].forEach(x=>{if(!nodes.has(x))nodes.set(x,{name:x,ntype:"?",high_value:0,owned:0});});});
   const els = [];
-  nodes.forEach(n => els.push({data: {id: n.name, label: n.name.split("@")[0], ntype: n.ntype, hv: n.high_value || 0, owned: n.owned || 0}}));
-  g.edges.forEach(e => els.push({data: {id: e.src+"|"+e.etype+"|"+e.dst, source: e.src, target: e.dst, label: e.etype, onpath: pe.has(e.src+"|"+e.etype+"|"+e.dst) ? 1 : 0}}));
-  if (cy) cy.destroy();
-  cont.innerHTML = "";
-  cy = cytoscape({ container: cont, elements: els,
-    style: [
-      {selector: "node", style: {"label": "data(label)", "font-size": 9, "color": "#c9d1d9", "background-color": "#30506a", "width": 16, "height": 16, "text-valign": "center", "text-halign": "right", "text-margin-x": 3}},
-      {selector: 'node[ntype="Group"]', style: {"background-color": "#e6c07b", "shape": "round-rectangle"}},
-      {selector: 'node[ntype="Computer"]', style: {"background-color": "#8bbf8b", "shape": "rectangle"}},
-      {selector: "node[hv=1]", style: {"border-width": 3, "border-color": "#f85149"}},
-      {selector: "node[owned=1]", style: {"background-color": "#d4a017", "border-width": 2, "border-color": "#ffd700"}},
-      {selector: "edge", style: {"width": 1, "line-color": "#30363d", "target-arrow-color": "#30363d", "target-arrow-shape": "triangle", "curve-style": "bezier", "label": "data(label)", "font-size": 7, "color": "#768390", "text-rotation": "autorotate"}},
-      {selector: "edge[onpath=1]", style: {"width": 3, "line-color": "#f85149", "target-arrow-color": "#f85149", "color": "#f85149"}},
-    ],
-    layout: {name: "cose", animate: false, padding: 20, nodeRepulsion: 9000}});
+  nodes.forEach(n=>els.push({data:{id:n.name,label:n.name.split("@")[0],ntype:n.ntype,hv:n.high_value||0,owned:n.owned||0}}));
+  g.edges.forEach(e=>els.push({data:{id:e.src+"|"+e.etype+"|"+e.dst,source:e.src,target:e.dst,label:e.etype,onpath:pe.has(e.src+"|"+e.etype+"|"+e.dst)?1:0}}));
+  if (cy) cy.destroy(); cont.innerHTML = "";
+  cy = cytoscape({container:cont, elements:els, style:[
+    {selector:"node",style:{"label":"data(label)","font-size":9,"font-family":"ui-monospace,monospace","color":"#c9d1d9","background-color":"#30506a","width":16,"height":16,"text-valign":"center","text-halign":"right","text-margin-x":3}},
+    {selector:'node[ntype="Group"]',style:{"background-color":"#e6c07b","shape":"round-rectangle"}},
+    {selector:'node[ntype="Computer"]',style:{"background-color":"#8bbf8b","shape":"rectangle"}},
+    {selector:"node[hv=1]",style:{"border-width":3,"border-color":"#f85149"}},
+    {selector:"node[owned=1]",style:{"background-color":"#d4a017","border-width":2,"border-color":"#ffd700"}},
+    {selector:"edge",style:{"width":1,"line-color":"#30363d","target-arrow-color":"#30363d","target-arrow-shape":"triangle","curve-style":"bezier","label":"data(label)","font-size":7,"color":"#768390","text-rotation":"autorotate"}},
+    {selector:"edge[onpath=1]",style:{"width":3,"line-color":"#f85149","target-arrow-color":"#f85149","color":"#f85149"}},
+  ], layout:{name:"cose",animate:false,padding:20,nodeRepulsion:9000}});
 }
 
-async function refresh() {
-  const [w, t, ap, pr, at] = await Promise.all([
+const SEV_COLORS = {critical:"var(--crit)",high:"var(--high)",medium:"var(--med)",low:"var(--low)",info:"var(--info)"};
+function statCard(ic,label,val,sub){
+  return `<div class="stat"><div class="k">${icon(ic)} ${label}</div><div class="v">${val}${sub?` <small>${sub}</small>`:""}</div></div>`;
+}
+function findingsTable(rows){
+  return rows.length ? `<table><thead><tr><th>sev</th><th>finding</th><th>tool</th><th>host</th><th>where</th></tr></thead><tbody>
+    ${rows.map(f=>`<tr><td>${badge(f.severity)}</td><td>${esc(f.name||f.template||"")}</td>
+      <td class="dim">${esc(f.tool||"")}</td><td>${esc(f.host||"")}</td>
+      <td class="muted">${esc(f.detail||"")}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="empty">no findings yet</div>`;
+}
+function setCt(id,n){ const el=$("ct-"+id); if(el) el.textContent = n||""; }
+
+async function refresh(){
+  const [w,t,ap,pr,at] = await Promise.all([
     api(`/engagements/${active}/workspace`), api(`/engagements/${active}/timeline`),
-    api(`/engagements/${active}/attack-paths`).catch(() => ({paths: []})),
-    api(`/engagements/${active}/persistence`).catch(() => ({items: [], outstanding: 0})),
-    api(`/engagements/${active}/attack`).catch(() => ({techniques: []}))]);
-  let html = "<h2>Hosts & Services</h2>";
-  html += w.hosts.length ? w.hosts.map(h => `
-    <table><tr><th colspan="3">${esc(h.address)} ${h.hostnames.map(n=>`<span class="pill">${esc(n)}</span>`).join(" ")}</th></tr>
-    ${h.services.map(s=>`<tr><td>${s.port}/${s.proto}</td><td>${esc(s.service||"")}</td>
-      <td class="muted">${esc([s.product,s.version].filter(Boolean).join(" "))}</td></tr>`).join("")}</table>`).join("")
-    : `<div class="muted">no hosts yet</div>`;
-  html += "<h2>Credentials</h2>";
-  html += w.credentials && w.credentials.length ? `<table><tr><th>credential</th><th>host</th><th>proto</th><th>access</th></tr>
+    api(`/engagements/${active}/attack-paths`).catch(()=>({paths:[]})),
+    api(`/engagements/${active}/persistence`).catch(()=>({items:[],outstanding:0})),
+    api(`/engagements/${active}/attack`).catch(()=>({techniques:[]}))]);
+
+  // ---- severity rollup ----
+  const sevCount = {critical:0,high:0,medium:0,low:0,info:0};
+  w.findings.forEach(f=>{ const s=(f.severity||"info"); if(s in sevCount) sevCount[s]++; else sevCount.info++; });
+  const totalF = w.findings.length;
+  const svcCount = w.hosts.reduce((a,h)=>a+h.services.length,0);
+  const admins = w.credentials.filter(c=>c.admin).length;
+  const maxCvss = w.vulnerabilities.reduce((m,v)=>Math.max(m, v.cvss||0), 0);
+
+  // ---- overview ----
+  const bar = Object.entries(sevCount).filter(([,n])=>n).map(([s,n])=>
+    `<i style="flex:${n};background:${SEV_COLORS[s]}" title="${n} ${s}"></i>`).join("") ||
+    `<i style="flex:1;background:var(--surface-3)"></i>`;
+  const leg = Object.entries(sevCount).map(([s,n])=>
+    `<span><i class="dot" style="background:${SEV_COLORS[s]}"></i>${n} ${s}</span>`).join("");
+  $("ov").innerHTML = `
+    <div class="stats">
+      ${statCard("tree","Hosts", w.hosts.length, svcCount+" services")}
+      ${statCard("list","Findings", totalF)}
+      ${statCard("key","Credentials", w.credentials.length, admins+" admin")}
+      ${statCard("vuln","Vulnerabilities", w.vulnerabilities.length, maxCvss?("max "+maxCvss):"")}
+      ${statCard("loot","Loot", w.loot.length)}
+      ${statCard("persist","Persistence open", pr.outstanding, (pr.items.length-pr.outstanding)+" cleared")}
+      ${statCard("attack","ATT&CK", (at.techniques||[]).length, "techniques")}
+      ${statCard("path","Attack paths", (ap.paths||[]).length)}
+    </div>
+    <div class="card">
+      <div class="ch">${icon("list")} Severity breakdown</div>
+      <div class="sevbar">${bar}</div>
+      <div class="sevleg">${leg}</div>
+    </div>`;
+  $("ov-events").innerHTML = t.slice(0,8).map(e=>
+    `<div class="ev ${e.kind}">${esc(e.message)}<small>${e.created_at}</small></div>`).join("") ||
+    `<div class="empty">nothing yet</div>`;
+
+  // ---- hosts ----
+  $("hosts").innerHTML = w.hosts.length ? w.hosts.map(h=>`
+    <div class="hostblk"><div class="hh">${icon("tree")} ${esc(h.address)}
+      ${h.hostnames.map(n=>`<span class="pill">${esc(n)}</span>`).join(" ")}</div>
+      <table><tbody>${h.services.map(s=>`<tr><td style="width:90px">${s.port}/${s.proto}</td>
+        <td>${esc(s.service||"")}</td><td class="muted">${esc([s.product,s.version].filter(Boolean).join(" "))}</td></tr>`).join("")}</tbody></table>
+    </div>`).join("") : `<div class="empty">no hosts yet — run nmap / masscan</div>`;
+
+  // ---- findings ----
+  $("findings").innerHTML = totalF ? findingsTable(w.findings) : `<div class="empty">no findings yet</div>`;
+
+  // ---- credentials ----
+  $("creds").innerHTML = w.credentials.length ? `<div class="tablewrap"><table>
+    <thead><tr><th>credential</th><th>host</th><th>proto</th><th>access</th></tr></thead><tbody>
     ${w.credentials.map(c=>`<tr><td>${esc((c.domain?c.domain+"\\":"")+c.username)}</td><td>${esc(c.host||"")}</td>
-      <td>${esc(c.protocol||"")}</td><td class="sev ${c.admin?"high":"low"}">${c.admin?"ADMIN":"valid"}</td></tr>`).join("")}</table>`
-    : `<div class="muted">no validated credentials yet</div>`;
-  html += "<h2>Findings</h2>";
-  html += w.findings.length ? `<table><tr><th>sev</th><th>name</th><th>host</th><th>where</th></tr>
-    ${w.findings.map(f=>`<tr><td class="sev ${f.severity}">${esc(f.severity||"")}</td>
-      <td>${esc(f.name||f.template||"")}</td><td>${esc(f.host||"")}</td>
-      <td class="muted">${esc(f.detail||"")}</td></tr>`).join("")}</table>`
-    : `<div class="muted">no findings yet</div>`;
-  document.getElementById("work").innerHTML = html;
-  const vd = document.getElementById("vulns");
-  if (vd) vd.innerHTML = w.vulnerabilities && w.vulnerabilities.length
-    ? `<table><tr><th>CVE</th><th>CVSS</th><th>title</th><th>host</th><th>service</th></tr>
-       ${w.vulnerabilities.map(v=>`<tr><td>${esc(v.cve)}</td>
-         <td class="sev ${v.cvss>=9?'critical':v.cvss>=7?'high':'medium'}">${v.cvss??''}</td>
-         <td>${esc(v.title||'')}</td><td>${esc(v.host||'')}</td><td class="muted">${esc(v.service||'')}</td></tr>`).join("")}</table>`
-    : `<div class="muted">run nmap, then Correlate CVEs</div>`;
-  const ld = document.getElementById("loot");
-  if (ld) ld.innerHTML = w.loot && w.loot.length
-    ? `<table><tr><th>artefact</th><th>host</th><th>kind</th><th>when</th></tr>
-       ${w.loot.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.host||'')}</td><td>${esc(l.kind||'')}</td>
-         <td class="muted">${esc(l.created_at||'')}</td></tr>`).join("")}</table>`
-    : `<div class="muted">log captured artefacts (files, screenshots, dumps)</div>`;
-  const ed = document.getElementById("endpoints");
-  if (ed) ed.innerHTML = w.endpoints && w.endpoints.length
-    ? `<table><tr><th>method</th><th>path</th><th>auth</th><th>params</th><th>src</th></tr>
-       ${w.endpoints.map(ep=>`<tr><td class="sev ${ep.method==='DELETE'||ep.method==='PUT'?'high':'low'}">${esc(ep.method)}</td>
-         <td>${esc(ep.path)}</td><td>${ep.auth?'🔒':'—'}</td><td class="muted">${esc((ep.params||[]).join(', '))}</td>
-         <td>${esc(ep.source||'')}</td></tr>`).join("")}</table>`
-    : `<div class="muted">import an OpenAPI spec (→ endpoints) or run arjun</div>`;
-  const pd = document.getElementById("paths");
-  if (pd) pd.innerHTML = ap.paths && ap.paths.length
-    ? ap.paths.map(pp=>`<div class="ev BLOCKED">${pp.path.map((x,i)=>i%2===0?`<b>${esc(x)}</b>`:`<span class="muted"> ─${esc(x)}→ </span>`).join("")} <small>(${pp.length} hops)</small></div>`).join("")
-    : `<div class="muted">no attack paths yet — validate a credential (run netexec), then Load sample AD</div>`;
-  drawGraph(ap);
-  const cl = document.getElementById("cleanup");
-  if (cl) cl.innerHTML = pr.outstanding
-    ? `<div class="ev BLOCKED">⚠ ${pr.outstanding} item(s) still planted — remove before closing the engagement</div>`
-    : (pr.items.length ? `<div class="ev" style="border-color:#2ea043">✓ all logged items removed</div>` : "");
-  const pdv = document.getElementById("persist");
-  if (pdv) pdv.innerHTML = pr.items.length
-    ? `<table><tr><th>status</th><th>mechanism</th><th>host</th><th>identifier</th><th></th></tr>
-       ${pr.items.map(it=>`<tr><td class="sev ${it.status==='PLANTED'?'high':'low'}">${esc(it.status)}</td>
-         <td>${esc(it.mechanism||'')}</td><td>${esc(it.host||'')}</td><td class="muted">${esc(it.identifier||'')}</td>
-         <td>${it.status==='PLANTED'?`<button style="width:auto;padding:2px 8px" onclick="markRemoved(${it.id})">Mark removed</button>`:''}</td></tr>`).join("")}</table>`
-    : `<div class="muted">log anything you place on a target so it gets removed before the engagement closes</div>`;
-  const ak = document.getElementById("attack");
-  if (ak) ak.innerHTML = at.techniques && at.techniques.length
-    ? `<table><tr><th>tactic</th><th>technique</th><th>name</th><th>ev</th></tr>
-       ${at.techniques.map(x=>`<tr><td class="muted">${esc(x.tactic)}</td><td>${esc(x.id)}</td>
-         <td>${esc(x.name)}</td><td>${x.count}</td></tr>`).join("")}</table>`
-    : `<div class="muted">no techniques mapped yet — run tools / ingest AD</div>`;
-  document.getElementById("timeline").innerHTML = t.map(e=>`
-    <div class="ev ${e.kind}">${esc(e.message)} <small>${e.created_at}</small></div>`).join("")
-    || `<div class="muted">nothing yet</div>`;
+      <td>${esc(c.protocol||"")}</td><td>${c.admin?badge("high"):`<span class="badge b-low">VALID</span>`}
+      ${c.admin?' <span class="dim">admin</span>':''}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty">no validated credentials yet — run netexec or import secretsdump / Responder</div>`;
+
+  // ---- vulnerabilities ----
+  $("vulns").innerHTML = w.vulnerabilities.length ? `<div class="tablewrap"><table>
+    <thead><tr><th>CVE</th><th>CVSS</th><th>title</th><th>host</th><th>service</th></tr></thead><tbody>
+    ${w.vulnerabilities.map(v=>`<tr><td>${esc(v.cve)}</td>
+      <td class="${v.cvss>=9?'critical':v.cvss>=7?'high':'medium'}" style="font-weight:700">${v.cvss??''}</td>
+      <td>${esc(v.title||'')}</td><td>${esc(v.host||'')}</td><td class="muted">${esc(v.service||'')}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty">run nmap, then Correlate CVEs — or import a scan</div>`;
+
+  // ---- endpoints ----
+  $("endpoints").innerHTML = (w.endpoints&&w.endpoints.length) ? `<div class="tablewrap"><table>
+    <thead><tr><th>method</th><th>path</th><th>auth</th><th>params</th><th>src</th></tr></thead><tbody>
+    ${w.endpoints.map(ep=>`<tr><td>${(ep.method==='DELETE'||ep.method==='PUT')?badge('high'):`<span class="pill">${esc(ep.method)}</span>`}</td>
+      <td>${esc(ep.path)}</td><td>${ep.auth?icon("lock"):'<span class="dim">—</span>'}</td>
+      <td class="muted">${esc((ep.params||[]).join(', '))}</td><td class="dim">${esc(ep.source||'')}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty">import an OpenAPI spec or run arjun</div>`;
+
+  // ---- post-ex (session + priv-esc findings from this phase's tools) ----
+  const pxf = w.findings.filter(f=>f.tool==="linpeas"||f.tool==="sliver");
+  $("postex").innerHTML = pxf.length ? findingsTable(pxf)
+    : `<div class="empty">import linpeas/winpeas, a Sliver session export, or Metasploit loot</div>`;
+
+  // ---- loot ----
+  $("loot").innerHTML = (w.loot&&w.loot.length) ? `<div class="tablewrap"><table>
+    <thead><tr><th>artefact</th><th>host</th><th>kind</th><th>when</th></tr></thead><tbody>
+    ${w.loot.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.host||'')}</td><td>${esc(l.kind||'')}</td>
+      <td class="dim">${esc(l.created_at||'')}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty">log captured artefacts (files, screenshots, dumps)</div>`;
+
+  // ---- attack paths ----
+  $("paths").innerHTML = (ap.paths&&ap.paths.length) ? ap.paths.map(pp=>
+    `<div class="ev BLOCKED path">${pp.path.map((x,i)=>i%2===0?`<b>${esc(x)}</b>`:`<span class="muted"> ─${esc(x)}→ </span>`).join("")} <small>(${pp.length} hops)</small></div>`).join("")
+    : `<div class="empty">no attack paths yet — validate a credential, then import Sample AD</div>`;
+  lastAp = ap;
+  if (phase === "identity") drawGraph(ap);
+
+  // ---- persistence ----
+  $("cleanup").innerHTML = pr.outstanding
+    ? `<div class="card" style="border-color:rgba(248,81,73,.4);background:rgba(248,81,73,.06)">
+        <div class="row">${icon("warn")}<b class="high">${pr.outstanding} item(s) still planted</b>
+        <span class="muted">— remove before closing the engagement</span></div></div>`
+    : (pr.items.length ? `<div class="card" style="border-color:rgba(63,185,80,.35)">
+        <div class="row">${icon("ok")}<b class="pill ok">all logged items removed</b></div></div>` : "");
+  $("persist").innerHTML = pr.items.length ? `<div class="tablewrap"><table>
+    <thead><tr><th>status</th><th>mechanism</th><th>host</th><th>identifier</th><th></th></tr></thead><tbody>
+    ${pr.items.map(it=>`<tr><td>${it.status==='PLANTED'?badge('high'):`<span class="pill ok">REMOVED</span>`}</td>
+      <td>${esc(it.mechanism||'')}</td><td>${esc(it.host||'')}</td><td class="muted">${esc(it.identifier||'')}</td>
+      <td>${it.status==='PLANTED'?`<button class="btn sm" onclick="markRemoved(${it.id})">${icon("ok")} Mark removed</button>`:''}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty">log anything you place on a target so it gets removed before the engagement closes</div>`;
+
+  // ---- ATT&CK ----
+  $("attack").innerHTML = (at.techniques&&at.techniques.length) ? `<table>
+    <thead><tr><th>tactic</th><th>technique</th><th>name</th><th>ev</th></tr></thead><tbody>
+    ${at.techniques.map(x=>`<tr><td class="muted">${esc(x.tactic)}</td><td>${esc(x.id)}</td>
+      <td>${esc(x.name)}</td><td>${x.count}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="empty">no techniques mapped yet — run tools / ingest AD</div>`;
+
+  // ---- timeline ----
+  $("timeline").innerHTML = t.map(e=>
+    `<div class="ev ${e.kind}">${esc(e.message)}<small>${e.created_at}</small></div>`).join("") ||
+    `<div class="empty">nothing yet</div>`;
+
+  // ---- nav counts ----
+  setCt("recon", w.hosts.length); setCt("findings", totalF); setCt("vuln", w.vulnerabilities.length);
+  setCt("web", (w.endpoints||[]).length); setCt("foothold", w.credentials.length);
+  setCt("identity", (ap.paths||[]).length); setCt("postex", pxf.length); setCt("loot", w.loot.length);
+  setCt("persist", pr.outstanding); setCt("attack", (at.techniques||[]).length);
 }
 
-function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 loadList();
 </script>
 </body>

@@ -15,6 +15,7 @@ import adgraph
 import attack_map
 import credimport
 import db
+import postex
 import report
 import runner
 import vulnmap
@@ -123,14 +124,16 @@ _SAMPLE_FILE = {"bloodhound": "sharphound_sample.json", "certipy": "certipy_samp
                 "responder": "responder_sample.txt", "ldapdomaindump": "ldapdomaindump_sample.json",
                 "pingcastle": "pingcastle_sample.xml", "hashcat": "hashcat_sample.txt",
                 "scoutsuite": "scoutsuite_sample.json", "prowler": "prowler_sample.json",
-                "trivy": "trivy_sample.json"}
+                "trivy": "trivy_sample.json", "linpeas": "linpeas_sample.txt",
+                "sliver": "sliver_sample.json", "msfloot": "msfloot_sample.json"}
 _INGEST = {"certipy": adgraph.ingest_certipy, "openapi": webimport.ingest_openapi,
            "zap": webimport.ingest_zap, "bloodhound": adgraph.ingest,
            "nessus": vulnmap.ingest_nessus, "secretsdump": credimport.ingest_secretsdump,
            "responder": credimport.ingest_responder, "ldapdomaindump": webimport.ingest_ldapdomaindump,
            "pingcastle": webimport.ingest_pingcastle, "hashcat": webimport.ingest_hashcat,
            "scoutsuite": webimport.ingest_scoutsuite, "prowler": webimport.ingest_prowler,
-           "trivy": vulnmap.ingest_trivy}
+           "trivy": vulnmap.ingest_trivy, "linpeas": postex.ingest_linpeas,
+           "sliver": postex.ingest_sliver, "msfloot": postex.ingest_msfloot}
 
 
 @app.post("/api/engagements/{eid}/ingest")

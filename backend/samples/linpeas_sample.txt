@@ -1,0 +1,10 @@
+╔══════════╣ Basic information
+OS: Linux version 5.4.0-80-generic
+User: www-data
+
+╔══════════╣ Interesting privilege escalation vectors
+[+] [CVE-2021-4034] PwnKit: pkexec Local Privilege Escalation (99% PROBABLE)
+[+] Sudo version 1.8.31 - potentially vulnerable to CVE-2021-3156 (POSSIBLE)
+[+] Writable /etc/passwd detected (POSSIBLE)
+[+] SUID binary not in common list: /usr/bin/pkexec
+   This is just informational enumeration output, not a flagged finding.
