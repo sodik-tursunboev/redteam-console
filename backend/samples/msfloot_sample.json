@@ -1,0 +1,5 @@
+[
+  {"host": "10.10.10.5", "type": "linux.enum.system", "path": "/root/.msf4/loot/sysinfo.txt", "info": "Linux system enumeration"},
+  {"host": "10.10.10.5", "type": "host.file", "path": "/root/.msf4/loot/webroot_config.php", "info": "Captured application config"},
+  {"host": "10.10.10.12", "type": "windows.registry", "path": "/root/.msf4/loot/sam.hive", "info": "SAM registry hive (hashes not extracted here)"}
+]

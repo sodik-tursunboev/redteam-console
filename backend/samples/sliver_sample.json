@@ -1,0 +1,4 @@
+[
+  {"ID": "a1b2c3", "Hostname": "WEB01", "Username": "ACME\\svc-web", "OS": "windows", "RemoteAddress": "10.10.10.5", "LastCheckin": "2026-12-01T12:00:00Z"},
+  {"ID": "d4e5f6", "Hostname": "ubuntu-app", "Username": "www-data", "OS": "linux", "RemoteAddress": "10.10.10.6", "LastCheckin": "2026-12-01T12:01:00Z"}
+]
