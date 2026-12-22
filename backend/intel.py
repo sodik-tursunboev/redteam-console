@@ -1,0 +1,295 @@
+"""Engagement intelligence: the reasoning layer on top of the tool outputs.
+
+Everything else in this console runs a tool and records rows. This module READS
+the whole workspace at once — services, findings, credentials, vulnerabilities,
+the AD graph and its attack paths — and correlates across them to answer the
+question an operator actually asks: *what do I do next, and why?*
+
+It produces three things, all pure functions of the workspace (no DB, no I/O):
+
+  - next moves  : a ranked, evidence-cited list of recommended actions. Each
+                  chains facts from more than one tool (e.g. "validated SMB cred
+                  + 4 other hosts expose SMB -> spray for lateral movement").
+  - reachability: the transitive blast radius of each owned principal in the
+                  AD graph (what an owned account can ultimately reach).
+  - host risk   : a prioritisation score per host so effort goes where it counts.
+
+It only ever recommends running the console's own AUTHORISED tools or ingesting
+operator data — it never emits exploit code, payloads, or commands to evade
+detection. Recommendations are leads to validate, not a push-button exploit.
+"""
+from __future__ import annotations
+
+from collections import deque
+
+# service -> the TCP ports that expose it (for "where else can this reach?")
+PROTO_PORTS = {"smb": {445, 139}, "winrm": {5985, 5986}, "ssh": {22},
+               "ldap": {389, 636}, "mssql": {1433}, "rdp": {3389}, "ftp": {21}}
+WEB_PORTS = {80, 443, 8080, 8443, 8000, 8008, 8888}
+WEB_TOOLS = {"nuclei", "nikto", "ffuf", "feroxbuster", "whatweb", "httpx",
+             "wpscan", "dalfox", "sqlmap", "arjun", "gowitness", "zap"}
+SMB_TOOLS = {"smbmap", "enum4linux", "netexec"}
+SSH_TOOLS = {"sshaudit"}
+_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
+
+
+def _toks(host: dict) -> set[str]:
+    """Identifiers a host can be referenced by: its address + short hostnames."""
+    out = {(host.get("address") or "").lower()}
+    for n in host.get("hostnames") or []:
+        n = (n or "").lower()
+        out.add(n)
+        out.add(n.split(".")[0])          # WEB01.acme.test -> web01
+    return {t for t in out if t}
+
+
+def _mentions(value: str | None, toks: set[str]) -> bool:
+    """Does a free-text host field (IP, URL, hostname or None) reference this host?"""
+    v = (value or "").lower()
+    return bool(v) and any(t and t in v for t in toks)
+
+
+def reachable(edges, sources) -> set[str]:
+    """Transitive set of nodes reachable from any source over directed edges."""
+    adj: dict[str, list[str]] = {}
+    for src, dst, _ in edges:
+        adj.setdefault(src, []).append(dst)
+    seen: set[str] = set()
+    q = deque(sources)
+    while q:
+        n = q.popleft()
+        for nxt in adj.get(n, []):
+            if nxt not in seen:
+                seen.add(nxt)
+                q.append(nxt)
+    return seen
+
+
+def _svc_ports(host: dict) -> set[int]:
+    return {s.get("port") for s in host.get("services") or [] if s.get("port")}
+
+
+def _svc_blob(host: dict) -> str:
+    return " ".join((s.get("service") or "") for s in host.get("services") or []).lower()
+
+
+def analyze(ws: dict, edges, paths, nodes, scope) -> dict:
+    """Correlate the whole workspace into next moves + reachability + host risk."""
+    hosts = ws.get("hosts", [])
+    findings = ws.get("findings", [])
+    creds = ws.get("credentials", [])
+    vulns = ws.get("vulnerabilities", [])
+    endpoints = ws.get("endpoints", [])
+    owned = [n["name"] for n in nodes if n.get("owned")]
+    high_value = {n["name"] for n in nodes if n.get("high_value")}
+
+    moves: list[dict] = []
+
+    def move(cat, sev, prio, title, rationale, evidence, action, attack=None):
+        moves.append({"category": cat, "severity": sev, "priority": int(max(0, min(100, prio))),
+                      "title": title, "rationale": rationale, "evidence": evidence,
+                      "action": action, "attack": attack})
+
+    # --- A. exploitable exposure: a real CVE on a host we can see -------------
+    # Chains vuln <-> host <-> (foothold?) — a critical CVE on a host we already
+    # have a credential for is a confirmed, reachable target, not just a lead.
+    cred_hosts = [c for c in creds]
+    for v in vulns:
+        cvss = v.get("cvss") or 0
+        if cvss < 7:
+            continue
+        vtoks = {(v.get("host") or "").lower()}
+        footheld = any(_mentions(c.get("host"), vtoks) for c in cred_hosts if c.get("host"))
+        sev = "critical" if cvss >= 9 else "high"
+        prio = min(96, int(cvss * 9) + (12 if footheld else 0))
+        chain = " You already hold a credential on this host — confirmed reachable." if footheld else ""
+        move("exposure", sev, prio,
+             f"Exploitable: {v.get('cve')} on {v.get('host')}",
+             f"{v.get('title') or v.get('cve')} (CVSS {cvss}) affects {v.get('service') or 'a discovered service'}.{chain}",
+             [v.get("cve"), v.get("host"), v.get("service")],
+             f"Validate {v.get('cve')} against {v.get('host')} (nuclei / targeted check) before reporting as confirmed.",
+             {"id": "T1190", "name": "Exploit Public-Facing Application"})
+
+    # --- B. credential -> lateral spray surface ------------------------------
+    # For each protocol we have ANY validated cred on, how many OTHER hosts expose
+    # it that we don't yet own? That set is the lateral-movement surface.
+    proto_creds: dict[str, list[dict]] = {}
+    for c in creds:
+        proto_creds.setdefault((c.get("protocol") or "smb").lower(), []).append(c)
+    for proto, pcreds in proto_creds.items():
+        ports = PROTO_PORTS.get(proto)
+        if not ports:
+            continue
+        have = {(c.get("host") or "").lower() for c in pcreds}
+        surface = [h for h in hosts if (_svc_ports(h) & ports)
+                   and not (have & _toks(h))]
+        if not surface:
+            continue
+        admin = any(c.get("admin") for c in pcreds)
+        user = next((c["username"] for c in pcreds), "a user")
+        prio = 72 if admin else 56
+        move("lateral", "high" if admin else "medium", prio,
+             f"Spray validated {proto.upper()} credential across {len(surface)} host(s)",
+             f"Credential '{user}' authenticates over {proto.upper()}"
+             f"{' with admin rights' if admin else ''}; {len(surface)} further host(s) expose {proto.upper()} "
+             f"and are not yet compromised. Reuse is the fastest lateral path.",
+             [f"{user} ({proto})"] + [h["address"] for h in surface[:6]],
+             f"netexec {proto} against: {', '.join(h['address'] for h in surface[:6])}"
+             + (" …" if len(surface) > 6 else "") + " (creds are tested, never stored).",
+             {"id": "T1021", "name": "Remote Services / Valid Accounts"})
+
+    # --- C. owned -> attack path -> high value (the headline objective) -------
+    # Ties Foothold (owned-from-creds) -> Identity (graph) -> Priv-esc (path).
+    for p in paths[:4]:
+        start, target = p["path"][0], p["path"][-1]
+        edge_types = [p["path"][i] for i in range(1, len(p["path"]), 2)]
+        sev = "critical"
+        prio = max(80, 97 - p["length"] * 3)          # shorter paths rank higher
+        move("privesc", sev, prio,
+             f"Privilege-escalation path: {start.split('@')[0]} → {target.split('@')[0]} ({p['length']} hops)",
+             f"Owned principal {start} (owned via a validated credential) reaches high-value "
+             f"{target} through {' → '.join(edge_types)}. This is a direct route to domain-level access.",
+             [start, *edge_types, target],
+             f"Walk the chain {' → '.join(edge_types)} from {start.split('@')[0]} to reach {target.split('@')[0]}.",
+             _edge_attack(edge_types))
+
+    # --- D. admin credential but no AD map (coverage gap) --------------------
+    if any(c.get("admin") for c in creds) and not nodes:
+        who = next((c for c in creds if c.get("admin")), {})
+        move("coverage", "high", 66,
+             "You hold admin, but the AD graph is empty",
+             f"Admin credential '{who.get('username')}' on {who.get('host')} proves domain access, but no "
+             f"identity graph is loaded — you can't see what it reaches or plan privilege escalation.",
+             [f"{who.get('username')} (admin)", who.get("host")],
+             "Run SharpHound with these creds and ingest the collection (Identity / AD → Sample AD / your export).",
+             {"id": "T1087", "name": "Account Discovery"})
+
+    # --- E. attack surface discovered but not yet enumerated -----------------
+    for h in hosts:
+        toks, ports, blob = _toks(h), _svc_ports(h), _svc_blob(h)
+        covered = lambda tools: any(f.get("tool") in tools and _mentions(f.get("host"), toks) for f in findings)
+        if ((ports & WEB_PORTS) or "http" in blob) and not covered(WEB_TOOLS):
+            move("coverage", "medium", 46,
+                 f"Web surface on {h['address']} not yet enumerated",
+                 f"{h['address']} exposes HTTP but no web tool has run against it — unmeasured attack surface.",
+                 [h["address"]] + sorted(f"{s['port']}/{s['proto']}" for s in h["services"] if s["port"] in WEB_PORTS),
+                 f"Run nuclei + ffuf (and nikto) against {h['address']}.",
+                 {"id": "T1595", "name": "Active Scanning"})
+        if (ports & {445, 139} or "microsoft-ds" in blob or "netbios" in blob) and not covered(SMB_TOOLS):
+            move("coverage", "medium", 42,
+                 f"SMB on {h['address']} not yet enumerated",
+                 f"{h['address']} exposes SMB (445/139) but no SMB enumeration has run — shares, users and "
+                 f"null-session data are unmeasured.",
+                 [h["address"]],
+                 f"Run smbmap / enum4linux-ng against {h['address']}.",
+                 {"id": "T1135", "name": "Network Share Discovery"})
+        if (22 in ports or "ssh" in blob) and not covered(SSH_TOOLS):
+            move("coverage", "low", 34,
+                 f"SSH on {h['address']} not config-reviewed",
+                 f"{h['address']} exposes SSH but ssh-audit hasn't run — weak kex/ciphers and banner CVEs are unknown.",
+                 [h["address"]],
+                 f"Run ssh-audit against {h['address']}.",
+                 {"id": "T1046", "name": "Network Service Discovery"})
+
+    # --- F. roastable accounts -> offline crack -> reuse ---------------------
+    roast = [f for f in findings if "roast" in (f.get("name") or "").lower()]
+    if roast:
+        move("creds", "medium", 60,
+             f"{len(roast)} roastable account(s) — crack offline, then reuse",
+             "Kerberoast / AS-REP tickets can be cracked offline with zero target noise; a cracked service "
+             "account often unlocks new lateral and privilege-escalation options.",
+             [r.get("name") for r in roast[:5]],
+             "Crack the tickets offline, then import the hashcat potfile (count only) and spray any recovered account.",
+             {"id": "T1558", "name": "Steal or Forge Kerberos Tickets"})
+
+    # --- G. unauthenticated dangerous endpoint -------------------------------
+    for ep in endpoints:
+        risky = (ep.get("method") in {"POST", "PUT", "DELETE"}) or any(
+            k in (ep.get("path") or "").lower() for k in ("admin", "internal", "debug"))
+        if not ep.get("auth") and risky:
+            move("exposure", "medium", 58,
+                 f"Unauthenticated {ep.get('method')} {ep.get('path')}",
+                 "A state-changing or sensitive endpoint is reachable without authentication — a likely "
+                 "authorization-bypass or injection target.",
+                 [f"{ep.get('method')} {ep.get('path')}", "params: " + ", ".join(ep.get("params") or []) or "—"],
+                 f"Test {ep.get('path')} for authz bypass / injection (arjun, then sqlmap/dalfox with write-approval).",
+                 {"id": "T1190", "name": "Exploit Public-Facing Application"})
+
+    # --- H. persistence hygiene ---------------------------------------------
+    # (persistence is passed in via ws for a single source of truth)
+    persist = ws.get("persistence") or {}
+    if persist.get("overdue"):
+        move("cleanup", "high", 69,
+             f"{persist['overdue']} persistence item(s) OVERDUE (>24h)",
+             "Anything left on a target past the agreed window is an operational and legal liability — "
+             "and the report fails safe by flagging it.",
+             [it.get("mechanism") for it in persist.get("items", []) if it.get("overdue")][:5],
+             "Remove each overdue item on its target, then mark it removed in the Persistence register.",
+             {"id": "T1070", "name": "Indicator Removal"})
+
+    moves.sort(key=lambda m: (-m["priority"], m["title"]))
+
+    # --- reachability (blast radius) per owned principal ---------------------
+    reach = []
+    for o in owned:
+        r = reachable(edges, [o])
+        reach.append({"principal": o, "reaches": len(r),
+                      "hits_high_value": sorted(r & high_value)})
+    reach.sort(key=lambda x: -x["reaches"])
+
+    host_risk = _host_risk(hosts, findings, creds, vulns, paths)
+
+    crit = sum(1 for m in moves if m["severity"] == "critical")
+    high = sum(1 for m in moves if m["severity"] == "high")
+    posture = ("Critical" if crit else "High" if high else
+               "Elevated" if moves else "Baseline")
+    return {
+        "summary": {"posture": posture, "moves": len(moves),
+                    "critical": crit, "high": high,
+                    "top_move": moves[0]["title"] if moves else None},
+        "moves": moves, "reachability": reach, "hosts": host_risk,
+    }
+
+
+def _edge_attack(edge_types) -> dict:
+    e = set(edge_types)
+    if "DCSync" in e:
+        return {"id": "T1003.006", "name": "DCSync"}
+    if any(x.startswith("ADCS") for x in e):
+        return {"id": "T1649", "name": "Steal or Forge Authentication Certificates"}
+    if "AllowedToAct" in e:
+        return {"id": "T1098", "name": "Account Manipulation (RBCD)"}
+    return {"id": "T1210", "name": "Exploitation of Remote Services"}
+
+
+def _host_risk(hosts, findings, creds, vulns, paths) -> list[dict]:
+    """Per-host 0-100 risk score so effort is prioritised. Explains the top driver."""
+    path_labels: set[str] = set()
+    for p in paths:
+        for node in p["path"][0::2]:
+            path_labels.add(node.split("@")[0].split(".")[0].lower())
+
+    out = []
+    for h in hosts:
+        toks = _toks(h)
+        f_here = [f for f in findings if _mentions(f.get("host"), toks)]
+        v_here = [v for v in vulns if _mentions(v.get("host"), toks)]
+        has_cred = any(_mentions(c.get("host"), toks) for c in creds)
+        on_path = bool(path_labels & {t.split(".")[0] for t in toks})
+        max_cvss = max([v.get("cvss") or 0 for v in v_here], default=0)
+        sevw = sum({"critical": 14, "high": 8, "medium": 3, "low": 1}.get(f.get("severity"), 0) for f in f_here)
+        drivers = {
+            "CVSS exposure": max_cvss * 6,
+            "findings": sevw,
+            "foothold (creds)": 18 if has_cred else 0,
+            "on an attack path": 22 if on_path else 0,
+            "service exposure": len(h.get("services") or []) * 2,
+        }
+        score = min(100, int(sum(drivers.values())))
+        top = max(drivers, key=drivers.get) if score else "—"
+        out.append({"host": h["address"], "score": score, "top_driver": top,
+                    "services": len(h.get("services") or []), "max_cvss": max_cvss or None,
+                    "foothold": has_cred, "on_path": on_path,
+                    "findings": len(f_here)})
+    out.sort(key=lambda x: -x["score"])
+    return out

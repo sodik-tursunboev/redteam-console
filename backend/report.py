@@ -16,7 +16,8 @@ _SEV_COLOR = {"critical": "#b11", "high": "#c33", "medium": "#b80",
 
 def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
                 attack_paths: list[dict] | None = None, persistence: dict | None = None,
-                techniques: list[dict] | None = None, audit: dict | None = None) -> str:
+                techniques: list[dict] | None = None, audit: dict | None = None,
+                intel: dict | None = None) -> str:
     e = html.escape
     name = e(eng["name"])
     scope = ", ".join(e(s) for s in eng["scope"]) or "—"
@@ -97,14 +98,17 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
 
     persistence = persistence or {"items": [], "outstanding": 0}
     outstanding = persistence["outstanding"]
+    overdue = persistence.get("overdue", 0)
     cleanup_banner = (
         f'<p style="background:#b11;color:#fff;padding:8px 12px;border-radius:6px"><b>⚠ '
-        f'{outstanding} item(s) still PLANTED — remove before closing the engagement.</b></p>'
+        f'{outstanding} item(s) still PLANTED — remove before closing the engagement.'
+        f'{f" {overdue} OVERDUE (planted over 24h ago)." if overdue else ""}</b></p>'
         if outstanding else
         '<p style="background:#2a7;color:#fff;padding:8px 12px;border-radius:6px">'
         '<b>✓ All logged items removed.</b></p>' if persistence["items"] else "")
     p_rows = "".join(
-        f'<tr><td><b style="color:{"#b11" if it["status"]=="PLANTED" else "#2a7"}">{e(it["status"])}</b></td>'
+        f'<tr><td><b style="color:{"#b11" if it["status"]=="PLANTED" else "#2a7"}">{e(it["status"])}'
+        f'{" · OVERDUE" if it.get("overdue") else ""}</b></td>'
         f'<td>{e(it.get("mechanism") or "")}</td><td>{e(it.get("host") or "")}</td>'
         f'<td class="mono">{e(it.get("identifier") or "")}</td>'
         f'<td class="muted">{e(it.get("removed_at") or it.get("planted_at") or "")}</td></tr>'
@@ -135,6 +139,20 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
         f'<li><b>{npaths}</b> attack path(s) to high-value targets</li>'
         f'<li><b>{len(ws.get("credentials", []))}</b> validated credential(s)</li>'
         f'<li><b>{len(techniques or [])}</b> MITRE ATT&amp;CK technique(s) observed</li></ul>')
+
+    # correlated next moves (the intelligence layer), highest priority first
+    moves = (intel or {}).get("moves", [])
+    move_rows = "".join(
+        f'<tr><td><b style="color:{_SEV_COLOR.get(m.get("severity"), "#666")}">{m.get("priority")}</b></td>'
+        f'<td><b>{e(m.get("title") or "")}</b><br><span class="muted">{e(m.get("rationale") or "")}</span>'
+        f'<br><span class="mono">&rarr; {e(m.get("action") or "")}</span></td>'
+        f'<td class="mono">{e((m.get("attack") or {}).get("id") or "")}</td></tr>'
+        for m in moves[:12])
+    intel_html = (
+        f'<p><b>Posture: <span style="color:{rcolor}">{e((intel or {}).get("summary", {}).get("posture", ""))}</span></b> '
+        f'— {len(moves)} recommended move(s), evidence-correlated across tools.</p>'
+        f'<table><tr><th>prio</th><th>recommended move &amp; rationale</th><th>ATT&amp;CK</th></tr>{move_rows}</table>'
+        if moves else "")
 
     tech_rows = "".join(
         f'<tr><td>{e(t["tactic"])}</td><td class="mono">{e(t["id"])}</td><td>{e(t["name"])}</td>'
@@ -171,6 +189,7 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
 <h2>Executive summary</h2>
 {exec_html}
 <p>{summary or ""}</p>
+{f'<h2>Recommended next moves</h2><p class="muted">Correlated across tools by the console; leads to validate, not confirmed exploitation.</p>{intel_html}' if intel_html else ""}
 <h2>Hosts &amp; Services</h2>
 {hosts_html}
 <h2>Findings</h2>

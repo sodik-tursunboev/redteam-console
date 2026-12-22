@@ -34,9 +34,9 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | Graph node / edge | ✅ | SharpHound, certipy |
 | Attack path | ✅ | path-finder |
 | Persistence item | ✅ | manual cleanup register |
-| **Vulnerability (CVE/CVSS)** | ⬜ | Nessus/OpenVAS import, searchsploit mapping |
-| **Loot / artifact** | ⬜ | screenshots, secretsdump, downloaded files |
-| **Web endpoint / param** | ⬜ | OpenAPI import, feroxbuster, arjun |
+| Vulnerability (CVE/CVSS) | ✅ | CVE correlator, Nessus, Trivy, grype |
+| Loot / artifact (+ sha256) | ✅ | gowitness, Metasploit loot export, manual log with validated sha256 |
+| Web endpoint / param | ✅ | OpenAPI import, arjun |
 | **OSINT entity (email/domain)** | ⬜ | theHarvester, subfinder |
 
 ---
@@ -72,7 +72,7 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | smbmap | share permissions | wrap | findings | READ | ✅ |
 | snmp (onesixtyone) | SNMP enumeration | wrap | findings | READ | ✅ |
 | nmap NSE | script scan | wrap | findings | READ | ⬜ |
-| ssh-audit | SSH configuration | wrap | findings | READ | ⬜ |
+| ssh-audit | SSH configuration (weak kex/cipher/mac/host-key + banner CVEs) | wrap | findings | READ | ✅ |
 
 ## Phase 3 — Web application  (READ / WRITE)
 
@@ -136,7 +136,7 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 | ScoutSuite | AWS/Azure/GCP posture | ingest (JSON) | cloud findings | INGEST | ✅ |
 | Prowler | AWS/Azure benchmark | ingest | cloud findings | INGEST | ✅ |
 | trivy | image / IaC scan | ingest | vulnerabilities | INGEST | ✅ |
-| grype | SBOM / image scan | ingest | vulnerabilities | INGEST | ⬜ |
+| grype | SBOM / image scan | ingest | vulnerabilities | INGEST | ✅ |
 
 ## Phase 9 — Post-exploitation orchestration  (DOCUMENT — track, don't automate)
 
@@ -145,9 +145,10 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 
 | Tool | What it is | Style | Produces | Status |
 |---|---|---|---|---|
-| Metasploit RPC | list sessions / loot / notes | ingest (RPC) | loot, hosts, notes | ⬜ |
-| Sliver / C2 session log | active session inventory | ingest (log) | session notes | ⬜ |
-| linpeas / winpeas output | local priv-esc enum results | ingest | findings | ⬜ |
+| Metasploit loot export | loot references (content never extracted) | ingest (export) | loot | ✅ |
+| Metasploit RPC (live pull) | same data, pulled over RPC | ingest (RPC) | loot, notes | ⬜ |
+| Sliver / C2 session export | active session inventory | ingest (export) | session findings | ✅ |
+| linpeas / winpeas output | local priv-esc enum results | ingest | findings | ✅ |
 
 ## Phase 10 — Persistence (DOCUMENT ONLY)
 
@@ -155,7 +156,7 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 |---|---|---|
 | Cleanup register | log what was placed on a target, mark removed | ✅ |
 | Categories + ATT&CK tag | classify each item | ⬜ |
-| Cleanup reminders / overdue flag | nudge until removed | ⬜ |
+| Cleanup reminders / overdue flag | PLANTED > 24h flagged in UI, status bar and report | ✅ |
 | Register export in report | fail-safe: report warns if anything is unremoved | ✅ |
 
 ---
@@ -166,10 +167,10 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 |---|---|---|
 | Data | `vulnerabilities`, `loot`, `endpoints` done; `osint` entity table pending | 🔶 |
 | Report | exec summary + CVSS roll-up + ATT&CK coverage + JSON/CSV export done; PDF/DOCX pending | 🔶 |
-| Evidence | tamper-evident timeline hash chain + `/verify` done; per-artefact content hashing pending | 🔶 |
+| Evidence | tamper-evident timeline hash chain + `/verify`; per-artefact sha256 on loot (validated at the API) | ✅ |
 | AuthZ | platform login, RBAC, multi-user, per-engagement membership | ⬜ |
-| Scope | CIDR expansion, exclusions, approval workflow for WRITE tools | 🔶 (gate + WRITE approval done; CIDR expansion/exclusions pending) |
-| UI | migrate the single-file UI to React + a real graph view (filters, pivoting) | ⬜ |
+| Scope | CIDR gate, `!entry` exclusions (always win), approval workflow for WRITE tools | ✅ |
+| UI | production operator console (phase rail, kill-chain strip, status bar, Phosphor icons) done; React migration + graph filters/pivoting pending | 🔶 |
 | Ops | git repo + `.gitignore`, CI test suite, and a Docker lab (`targets/`: vulnapi + Juice Shop + DVWA) | ✅ |
 | Scheduler | queue + background workers for long scans | ⬜ |
 
@@ -198,12 +199,17 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 - **Wave F — creds & AD depth** (L): kerbrute, GetUserSPNs/GetNPUsers, secretsdump + Responder (identity only), ldapdomaindump, PingCastle, hashcat potfile. ✅ **done** — BloodHound CE API and hydra are optional extras.
 - **Wave G — cloud & container** (M): ScoutSuite, Prowler (→ findings), trivy (→ vulnerabilities). ✅ **done** (grype optional).
 - **Wave H — reporting & platform** (L): JSON/CSV export, tamper-evident audit chain (`/verify`), Docker lab (`targets/`). 🔶 **partial** — PDF/DOCX export, RBAC/multi-user, React migration remain.
-- **Wave I — post-ex orchestration** (M): Metasploit RPC loot/session ingest, linpeas/winpeas ingest, C2 session tracking (document only).
+- **Wave I — post-ex orchestration** (M): Metasploit loot export, linpeas/winpeas, Sliver C2 session export (document only). ✅ **done** — live Metasploit RPC pull optional.
+- **Wave J — hardening & coverage** (M): scope exclusions, persistence overdue flag, loot sha256, ssh-audit, grype. ✅ **done**
+
+**Not built — needs a deliberate call, not just a weekend:** hydra (online password guessing), GPP `cpassword` (decrypts stored credentials — clashes with the no-secrets rule unless kept identity-only), searchsploit (exploit lookup), theHarvester (collects people's email addresses — needs a data-handling decision first).
 
 **Recommended start:** Wave A (lock in what exists + version control), then Wave B.
 
 ---
 
-## Current status snapshot (2026-12-01)
+## Current status snapshot (2026-12-04)
 
-Built & tested (7 test files green): Recon (nmap/nuclei/ffuf) · Foothold (netexec, credentials) · Priv-esc/Lateral (SharpHound + certipy ingest, sessions/RBCD/DCSync/Kerberoast, attack-path finder, Cytoscape graph) · Persist (cleanup register — code-complete, pending one live re-verify) · HTML report. Not yet in git.
+Built & tested (20 test files green): Waves A–J. Recon · enumeration (incl. ssh-audit) · web app · vuln management (correlator, Nessus, Trivy, grype) · foothold/creds (identity only) · AD graph + attack paths · post-exploitation (document-only ingests) · persistence cleanup register (overdue flag) · loot with sha256 · ATT&CK coverage · tamper-evident timeline · HTML/JSON/CSV report. Scope gate supports `!exclusions`.
+
+**Next up (biggest remaining value):** PDF/DOCX report export · RBAC / multi-user · background scan queue · BloodHound CE API · certipy ESC2/4/8 · nmap NSE/vuln scripts · React migration with graph filters.

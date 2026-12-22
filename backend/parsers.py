@@ -940,3 +940,60 @@ def parse_trivy(data: str) -> list[dict]:
             out.append({"cve": cve, "cvss": cvss, "title": v.get("Title") or v.get("PkgName"),
                         "host": target, "service": f"{v.get('PkgName')} {v.get('InstalledVersion', '')}".strip()})
     return out
+
+
+def parse_grype(data: str) -> list[dict]:
+    """grype JSON (image / directory / SBOM scan) -> vulnerability dicts."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    t = (o.get("source") or {}).get("target")
+    target = t.get("userInput") if isinstance(t, dict) else t   # image -> object, dir -> string
+    out = []
+    for m in (o.get("matches") or []):
+        v = m.get("vulnerability") or {}
+        cve = v.get("id")
+        if not cve:
+            continue
+        cvss = None
+        for c in (v.get("cvss") or []):
+            cvss = ((c or {}).get("metrics") or {}).get("baseScore")
+            if cvss:
+                break
+        if cvss is None:
+            cvss = _TRIVY_CVSS.get((v.get("severity") or "").upper())   # same severity->score fallback
+        art = m.get("artifact") or {}
+        out.append({"cve": cve, "cvss": cvss, "title": (v.get("description") or art.get("name") or "")[:140],
+                    "host": target, "service": f"{art.get('name') or ''} {art.get('version') or ''}".strip()})
+    return out
+
+
+# --- SSH configuration review (ssh-audit -j) ------------------------------
+
+_SSH_NOTE_SEV = {"fail": "medium", "warn": "low"}
+
+
+def parse_ssh_audit(data: str) -> list[dict]:
+    """ssh-audit JSON -> SSH config findings: weak/broken algorithms + known CVEs for the banner."""
+    try:
+        o = json.loads(data)
+    except json.JSONDecodeError:
+        return []
+    host = str(o.get("target") or "").rsplit(":", 1)[0] or None   # "10.10.10.5:22" -> "10.10.10.5"
+    banner = (o.get("banner") or {}).get("software") or ""
+    out = []
+    for kind in ("kex", "key", "enc", "mac"):
+        for a in (o.get(kind) or []):
+            notes = a.get("notes") or {}
+            for level in ("fail", "warn"):
+                for msg in (notes.get(level) or []):
+                    out.append({"name": f"ssh {kind}: {a.get('algorithm')} — {msg}",
+                                "severity": _SSH_NOTE_SEV[level], "host": host,
+                                "matched_at": banner, "template": a.get("algorithm")})
+    for c in (o.get("cves") or []):
+        score = c.get("cvssv2") or 0
+        sev = "high" if score >= 7 else "medium" if score >= 4 else "low"
+        out.append({"name": f"{c.get('name')}: {c.get('description') or ''}".rstrip(": "),
+                    "severity": sev, "host": host, "matched_at": banner, "template": c.get("name")})
+    return out
