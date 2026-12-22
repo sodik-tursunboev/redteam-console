@@ -1,0 +1,26 @@
+{
+  "banner": {"comments": "Ubuntu-3ubuntu0.3", "protocol": "2.0",
+             "raw": "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.3", "software": "OpenSSH_8.9p1"},
+  "compression": ["none", "zlib@openssh.com"],
+  "cves": [
+    {"cvssv2": 8.1, "description": "race condition in sshd signal handler (unauthenticated)", "name": "CVE-2024-6387"}
+  ],
+  "enc": [
+    {"algorithm": "chacha20-poly1305@openssh.com", "notes": {"info": ["default cipher since OpenSSH 6.9"]}},
+    {"algorithm": "aes128-cbc", "notes": {"fail": ["using weak cipher mode"]}}
+  ],
+  "kex": [
+    {"algorithm": "curve25519-sha256", "notes": {"info": ["default key exchange since OpenSSH 6.4"]}},
+    {"algorithm": "diffie-hellman-group1-sha1",
+     "notes": {"fail": ["using small 1024-bit modulus", "using broken SHA-1 hash algorithm"]}}
+  ],
+  "key": [
+    {"algorithm": "ssh-rsa", "keysize": 2048, "notes": {"fail": ["using broken SHA-1 hash algorithm"]}},
+    {"algorithm": "ssh-ed25519", "notes": {"info": ["available since OpenSSH 6.5"]}}
+  ],
+  "mac": [
+    {"algorithm": "hmac-sha2-256-etm@openssh.com", "notes": {"info": ["available since OpenSSH 6.2"]}},
+    {"algorithm": "umac-64@openssh.com", "notes": {"warn": ["using small 64-bit tag size"]}}
+  ],
+  "target": "10.10.10.5:22"
+}

@@ -14,7 +14,9 @@ from pydantic import BaseModel
 import adgraph
 import attack_map
 import credimport
+import aipentester
 import db
+import intel
 import postex
 import report
 import runner
@@ -60,11 +62,27 @@ class PersistenceReq(BaseModel):
     notes: str | None = None
 
 
+class AiReq(BaseModel):
+    question: str
+    model: str | None = None
+
+
 class LootReq(BaseModel):
     name: str
     host: str | None = None
     kind: str | None = None
     notes: str | None = None
+    sha256: str | None = None       # evidence integrity: hash of the artefact, computed by the operator
+
+
+def norm_sha256(h: str | None) -> str | None:
+    """Return a lowercase 64-hex digest, None for blank, or raise ValueError."""
+    h = (h or "").strip().lower()
+    if not h:
+        return None
+    if len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
+        raise ValueError("sha256 must be 64 hex characters")
+    return h
 
 
 @app.get("/")
@@ -125,7 +143,8 @@ _SAMPLE_FILE = {"bloodhound": "sharphound_sample.json", "certipy": "certipy_samp
                 "pingcastle": "pingcastle_sample.xml", "hashcat": "hashcat_sample.txt",
                 "scoutsuite": "scoutsuite_sample.json", "prowler": "prowler_sample.json",
                 "trivy": "trivy_sample.json", "linpeas": "linpeas_sample.txt",
-                "sliver": "sliver_sample.json", "msfloot": "msfloot_sample.json"}
+                "sliver": "sliver_sample.json", "msfloot": "msfloot_sample.json",
+                "grype": "grype_sample.json"}
 _INGEST = {"certipy": adgraph.ingest_certipy, "openapi": webimport.ingest_openapi,
            "zap": webimport.ingest_zap, "bloodhound": adgraph.ingest,
            "nessus": vulnmap.ingest_nessus, "secretsdump": credimport.ingest_secretsdump,
@@ -133,7 +152,8 @@ _INGEST = {"certipy": adgraph.ingest_certipy, "openapi": webimport.ingest_openap
            "pingcastle": webimport.ingest_pingcastle, "hashcat": webimport.ingest_hashcat,
            "scoutsuite": webimport.ingest_scoutsuite, "prowler": webimport.ingest_prowler,
            "trivy": vulnmap.ingest_trivy, "linpeas": postex.ingest_linpeas,
-           "sliver": postex.ingest_sliver, "msfloot": postex.ingest_msfloot}
+           "sliver": postex.ingest_sliver, "msfloot": postex.ingest_msfloot,
+           "grype": vulnmap.ingest_grype}
 
 
 @app.post("/api/engagements/{eid}/ingest")
@@ -210,7 +230,11 @@ def log_loot(eid: int, body: LootReq):
         raise HTTPException(404, "no such engagement")
     if not body.name.strip():
         raise HTTPException(400, "name is required")
-    db.add_loot(conn, eid, body.name, body.host, body.kind, None, body.notes)
+    try:
+        digest = norm_sha256(body.sha256)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    db.add_loot(conn, eid, body.name, body.host, body.kind, digest, body.notes)
     db.add_event(conn, eid, "INFO", f"loot logged: {body.name}")
     return db.get_workspace(conn, eid)
 
@@ -221,6 +245,49 @@ def attack_coverage(eid: int):
         raise HTTPException(404, "no such engagement")
     return {"techniques": attack_map.observed(db.get_workspace(conn, eid),
                                               db.get_graph_edges(conn, eid), db.get_persistence(conn, eid))}
+
+
+@app.get("/api/ai/status")
+def ai_status():
+    """Is a local model (Ollama) reachable, and which models are installed?"""
+    return aipentester.status()
+
+
+@app.post("/api/engagements/{eid}/ai")
+def ai_ask(eid: int, body: AiReq):
+    """Ask the local AI pentester a question grounded on THIS engagement's evidence."""
+    e = db.get_engagement(conn, eid)
+    if not e:
+        raise HTTPException(404, "no such engagement")
+    if not body.question.strip():
+        raise HTTPException(400, "question is required")
+    ws = db.get_workspace(conn, eid)
+    persist = db.get_persistence(conn, eid)
+    paths = adgraph.attack_paths(conn, eid)
+    intel_res = intel.analyze({**ws, "persistence": persist}, db.get_graph_edges(conn, eid),
+                              paths, db.get_graph(conn, eid)["nodes"], e["scope"])
+    context = aipentester.build_context(e, intel_res, {**ws, "_paths": paths})
+    try:
+        out = aipentester.ask(body.question, context, body.model)
+    except aipentester.Unavailable as exc:
+        raise HTTPException(503, str(exc))
+    db.add_event(conn, eid, "INFO", "AI pentester consulted (local model, grounded on workspace)")
+    return {**out, "grounded_on": {"posture": intel_res["summary"]["posture"],
+                                   "moves": intel_res["summary"]["moves"],
+                                   "findings": len(ws["findings"]),
+                                   "credentials": len(ws["credentials"])}}
+
+
+@app.get("/api/engagements/{eid}/intel")
+def engagement_intel(eid: int):
+    """Correlate the whole workspace into prioritised next moves + host risk."""
+    e = db.get_engagement(conn, eid)
+    if not e:
+        raise HTTPException(404, "no such engagement")
+    ws = db.get_workspace(conn, eid)
+    ws["persistence"] = db.get_persistence(conn, eid)   # intel reasons over cleanup state too
+    return intel.analyze(ws, db.get_graph_edges(conn, eid), adgraph.attack_paths(conn, eid),
+                         db.get_graph(conn, eid)["nodes"], e["scope"])
 
 
 @app.get("/api/engagements/{eid}/verify")
@@ -237,10 +304,14 @@ def export_json(eid: int):
         raise HTTPException(404, "no such engagement")
     ws = db.get_workspace(conn, eid)
     persist = db.get_persistence(conn, eid)
+    paths = adgraph.attack_paths(conn, eid)
+    edges = db.get_graph_edges(conn, eid)
     return {
-        "engagement": e, "workspace": ws, "attack_paths": adgraph.attack_paths(conn, eid),
+        "engagement": e, "workspace": ws, "attack_paths": paths,
         "persistence": persist, "endpoints": ws.get("endpoints", []),
-        "techniques": attack_map.observed(ws, db.get_graph_edges(conn, eid), persist),
+        "techniques": attack_map.observed(ws, edges, persist),
+        "intel": intel.analyze({**ws, "persistence": persist}, edges, paths,
+                               db.get_graph(conn, eid)["nodes"], e["scope"]),
         "timeline": db.get_timeline(conn, eid), "audit": db.verify_timeline(conn, eid),
     }
 
@@ -266,7 +337,11 @@ def engagement_report(eid: int):
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     ws = db.get_workspace(conn, eid)
     persist = db.get_persistence(conn, eid)
-    techniques = attack_map.observed(ws, db.get_graph_edges(conn, eid), persist)
+    edges = db.get_graph_edges(conn, eid)
+    paths = adgraph.attack_paths(conn, eid)
+    techniques = attack_map.observed(ws, edges, persist)
+    moves = intel.analyze({**ws, "persistence": persist}, edges, paths,
+                          db.get_graph(conn, eid)["nodes"], e["scope"])
     return report.render_html(e, ws, db.get_timeline(conn, eid), now,
-                              adgraph.attack_paths(conn, eid), persist, techniques,
-                              db.verify_timeline(conn, eid))
+                              paths, persist, techniques,
+                              db.verify_timeline(conn, eid), moves)

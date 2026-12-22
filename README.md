@@ -1,110 +1,150 @@
 # Red-Team Console
 
-An operator console that runs a whole engagement from one app: it wraps the
-standard Kali tools, feeds everything they find into **one workspace** (hosts,
-services, findings) and **one timeline**, and gates every action behind a
-**scope check** so nothing off-target ever gets touched.
+**An operator console that runs a whole authorized engagement from one app** — it
+wraps the standard offensive-security tools, feeds everything they find into **one
+workspace, one identity graph and one tamper-evident timeline**, gates every live
+action behind a **scope check that fails closed**, and then *reasons over the whole
+picture* to tell the operator what to do next.
 
-Working now: **Recon**, **Foothold**, and **AD attack-path analysis**
-(priv-esc / lateral). Later phases (persist → more tools) add to the same model;
-the architecture doesn't change. The **Persist** phase will be a cleanup/evidence
-register — track what was planted so it gets removed and reported — not an
-auto-backdoor planter.
+It is deliberately **not** another button-board around `nmap`. The point is the
+layer on top: correlation, evidence, attack-path analysis and prioritised next
+moves.
 
-AD ingest is pure analysis of data you exported (SharpHound) — it touches no
-targets, so no scope gate applies there. Credentials validated in the Foothold
-phase are marked **owned** in the graph and become the start points for attack
-paths to high-value targets like Domain Admins.
+> [!WARNING]
+> **Authorized use only.** Point the live tools at a system **only** if you own it
+> or hold **written permission** to test it. A ready-made local lab lives in
+> [`targets/`](targets/README.md) (vulnerable API + Juice Shop + DVWA via Docker) —
+> use that. Unauthorised scanning or access is a crime in most countries
+> (e.g. in Poland, art. 267 k.k.). This tool **orchestrates existing, legal tools
+> and records evidence; it ships no exploits, implants, payloads or evasion code.**
 
-## Status
+<p align="center">
+  <img src="docs/screenshots/overview.jpg" alt="Operator dashboard" width="90%">
+</p>
 
-| Part | State |
+---
+
+## Why it's different
+
+Most "pentest GUIs" are a list of tools. This one treats a tool's output as *input
+to analysis*:
+
+- **One workspace.** nmap, nuclei, netexec, SharpHound, certipy, ScoutSuite and
+  ~40 others all write into the same hosts / services / findings / credentials /
+  vulnerabilities / endpoints / loot / AD-graph model.
+- **A reasoning engine ("Intel"), not a dashboard.** It reads the entire workspace
+  and produces a ranked list of **evidence-cited next moves** — e.g. *"validated SMB
+  admin credential + 4 other hosts expose SMB → spray for lateral movement"* — plus
+  per-host risk scoring and the **blast radius** of every owned principal.
+- **A local AI pentester (optional).** A small local model (via Ollama, 4 GB-VRAM
+  friendly) answers questions **grounded on this engagement's real evidence** — so a
+  3B model stays honest instead of hallucinating. It advises and cites; it never
+  fires a tool and never writes exploit code. Your data never leaves the machine.
+- **Evidence you can defend.** A **tamper-evident, hash-chained timeline** (with a
+  `verify` check), optional **SHA-256 on captured loot**, and a printable report
+  that separates confirmed findings from unverified leads.
+
+<p align="center">
+  <img src="docs/screenshots/intel.jpg" alt="Intel engine — prioritised next moves" width="90%">
+</p>
+
+## The kill chain, in one app
+
+| Phase | What it does |
 |---|---|
-| Engagement + scope gate | ✅ working, tested |
-| nmap wrapper (hosts/services) | ✅ working, tested |
-| nuclei wrapper (findings) | ✅ working, tested |
-| ffuf wrapper (content discovery) | ✅ working, tested |
-| netexec wrapper — Foothold / credential testing | ✅ working, tested |
-| Credentials asset (passwords never stored) | ✅ working, tested |
-| SharpHound/BloodHound ingest → identity graph | ✅ working, tested |
-| Attack paths — route to each high-value target | ✅ working, tested |
-| Edges: ACL, session, RBCD, DCSync, ADCS/ESC1 | ✅ working, tested |
-| Kerberoast / DCSync / RBCD findings | ✅ working, tested |
-| Interactive AD graph (Cytoscape, offline) | ✅ working |
-| Workspace + timeline + single-file UI | ✅ working |
-| HTML report export (printable → PDF) | ✅ working, tested |
-| React UI, persist register | ⬜ next |
+| **Recon / Enum** | nmap · masscan · subfinder · dnsx · httpx · whatweb · nuclei · ffuf · gowitness · nikto · enum4linux-ng · testssl · smbmap · snmp · **ssh-audit** |
+| **Web app** | feroxbuster · wpscan · arjun · sqlmap · dalfox *(write tests — approval-gated)* · OpenAPI & ZAP/Burp import → endpoint model |
+| **Vulnerabilities** | built-in CVE correlator over discovered service versions · Nessus · Trivy · **grype** · ScoutSuite · Prowler import |
+| **Foothold** | netexec credential testing · kerbrute spray · Kerberoast / AS-REP · secretsdump / Responder / hashcat import — **identity only, no secrets stored** |
+| **Identity / AD** | SharpHound + certipy (ADCS/ESC) ingest → identity graph · ACL / session / RBCD / DCSync edges · BFS **attack paths** owned → high-value |
+| **Post-exploitation** | linpeas/winpeas · Sliver C2 session export · Metasploit loot — **document only**, never launches exploitation |
+| **Persistence** | a cleanup **logbook** (not a planter) with an **overdue flag**; the report warns while anything is left on a target |
+| **Report** | printable HTML (→ PDF), JSON & CSV export, MITRE ATT&CK coverage, exec summary, audit head hash |
 
-The UI in `web/index.html` is a throwaway single page that proves the API.
-A React front end replaces it once the screens are settled.
+<p align="center">
+  <img src="docs/screenshots/graph.jpg" alt="AD identity graph and attack paths" width="90%">
+</p>
 
-## Safety — read this
+## Safety model (the part that makes it legitimate)
 
-- **Only run this against systems you own or have written permission to test.**
-  A ready-made local lab lives in [`targets/`](targets/README.md) (bundled
-  vulnerable API + Juice Shop + DVWA via Docker). Unauthorised scanning is illegal.
-- Every run is checked against the engagement's scope and **fails closed** — no
-  scope, no target, out-of-scope host → refused and logged (`backend/scope.py`).
-- The console **orchestrates existing, legal tools**. It ships no exploits or
-  implants.
+- **Scope gate, fail-closed.** No scope, no target, or an out-of-scope / `!excluded`
+  host → refused and logged as `BLOCKED` ([`backend/scope.py`](backend/scope.py)).
+  Exclusions always win.
+- **No secrets at rest.** Credential objects record *which account works where* —
+  never a password or hash. secretsdump / Responder / hashcat imports store
+  identities and counts only.
+- **Write tests are approval-gated.** sqlmap / dalfox / kerbrute spray run sample-first
+  and need an explicit approval for a live run.
+- **Ingest touches nothing.** AD / cloud / post-ex imports parse operator-exported
+  files, so they have no scope gate — and no target contact.
+- **Orchestrate, don't exploit.** No exploit, implant, payload or evasion code lives
+  in this repo.
 
 ## Run it
 
 ```bash
 python -m pip install -r requirements.txt
 cd backend
-uvicorn app:app --reload
-# open http://127.0.0.1:8000
+uvicorn app:app            # open http://127.0.0.1:8000
+# if port 8000 is taken:  uvicorn app:app --port 8099
 ```
 
-**Sample mode:** if nmap/nuclei aren't installed (e.g. on Windows), tick the
-"sample" box and runs replay saved output from `backend/samples/` — so the
-console demos end-to-end offline. Untick it on Kali to run the real tools.
+**Sample mode (default):** every tool ships saved output in `backend/samples/`, so
+the whole console demos **end-to-end offline with no tools installed** (great on
+Windows). Untick *sample* on a Kali box to run the real binaries.
 
-### Demo
-1. Create an engagement, scope `10.10.10.0/24` and `*.acme.test`.
-2. Run `nmap` on `10.10.10.5` (sample on) → 2 hosts, 4 services appear.
-3. Run `nuclei` on `http://web.acme.test` (sample on) → a critical finding appears.
-4. Run `ffuf` on `http://web.acme.test` (sample on) → discovered paths appear.
-5. Run `netexec` on `10.10.10.12` (sample on) → validated credentials appear (alice = ADMIN).
-6. Click **Load sample AD ↓** → the graph draws; several attack paths appear (ACL, session, **RBCD** direct DC takeover, **DCSync**), plus **Kerberoast / DCSync / RBCD** findings.
-7. Click **Load ADCS ↓** → an ESC1 edge shortens Alice's path to 2 hops and redraws the graph.
-8. Try `nmap` on `8.8.8.8` → **refused**, logged on the timeline as BLOCKED.
-9. Click **Report ↗** → a printable HTML report opens (print → Save as PDF).
+### 90-second demo
+1. **New engagement** → scope `10.10.10.0/24`, `*.acme.test`, and an exclusion `!10.10.10.1`.
+2. **Recon →** run `nmap` on `10.10.10.5` → 2 hosts, 4 services.
+3. Run `nuclei` on `http://web.acme.test` and `netexec` on `10.10.10.5` → a critical finding and a validated admin credential.
+4. **Identity / AD →** *Sample AD*, then *ADCS* → the graph draws and attack paths appear (ACL, RBCD direct-DC takeover, DCSync, ESC1).
+5. **Intel →** the console ranks your next moves, scores host risk, and shows each owned principal's blast radius.
+6. **Post-exploitation →** import linpeas / a Sliver session / MSF loot.
+7. Try `nmap` on `8.8.8.8` → **refused**, logged BLOCKED.
+8. **Report** → a printable HTML report; **Verify** proves the timeline wasn't altered.
+9. *(Optional)* **AI Pentester →** with [Ollama](https://ollama.com) running and `ollama pull qwen2.5:3b`, ask *"what's my fastest path to Domain Admin?"* — grounded on the real workspace.
 
 ## Tests
 
-No framework needed — plain asserts:
+No framework — plain `assert` files, run offline against the samples:
 
 ```bash
 cd backend
-python tests/test_scope.py
-python tests/test_parsers.py
-python tests/test_report.py
-python tests/test_attackpaths.py
-python tests/test_adgraph.py
-python tests/test_smoke.py
+for t in tests/test_*.py; do python "$t"; done   # 22 suites
 ```
 
-## Layout
+Security-critical paths (scope gate, approvals, tamper-evident audit, no-secrets,
+the intel correlation engine, the AI grounding + safety prompt) each have a named test.
+
+## Architecture
 
 ```
 backend/
-  scope.py      # the scope gate (security-critical) + its test
-  parsers.py    # tool output -> dicts (pure, tested against samples/)
-  db.py         # sqlite workspace store (incl. AD graph tables)
-  runner.py     # scope-checked subprocess wrapper + sample fallback
-  attackpaths.py# BFS: owned principal -> high-value target (pure)
-  adgraph.py    # SharpHound + certipy ingest, attack-path glue
-  app.py        # FastAPI endpoints
-web/vendor/     # cytoscape.min.js (vendored — graph renders offline)
-  samples/      # saved tool output for offline demo + tests
-  tests/
-web/index.html  # throwaway UI (React later)
+  scope.py        # fail-closed scope gate (+ !exclusions)        <- security-critical
+  parsers.py      # tool output -> dicts (pure, tested vs samples/)
+  runner.py       # scope-checked subprocess wrapper + sample fallback
+  db.py           # sqlite workspace, AD graph, tamper-evident timeline
+  adgraph.py / attackpaths.py   # SharpHound/certipy ingest + BFS attack paths
+  vulnmap.py / credimport.py / webimport.py / postex.py   # importers
+  intel.py        # the reasoning layer: next moves, host risk, blast radius
+  aipentester.py  # local-LLM advisor, grounded on the workspace (Ollama)
+  report.py / attack_map.py      # HTML report + MITRE ATT&CK mapping
+  app.py          # FastAPI endpoints
+  samples/ tests/ # offline demo data + plain-assert tests
+web/index.html    # single-file operator UI (tactical console, Phosphor icons)
+targets/          # Docker lab: vulnerable API + Juice Shop + DVWA
+docs/ROADMAP.md   # ~45 tools across 10 phases; what's built and what's next
 ```
 
-## Adding a tool (the pattern)
+**Adding a tool** is one pattern: a pure parser + a sample + a test, then one entry
+in `runner.py` (live) or one importer function (ingest). It inherits the scope gate,
+storage, timeline, graph, report and intel analysis for free.
 
-1. Write a pure parser in `parsers.py` (raw output → dicts) + a sample + a test.
-2. Add an entry to `TOOLS` in `runner.py` (binary, argv builder, parser, sample).
-That's it — it inherits the scope gate, storage, and timeline for free.
+## Stack
+
+Python · FastAPI · stdlib `sqlite3` · single-file vanilla-JS UI · Cytoscape (vendored,
+offline) · Ollama for the optional local AI · Docker for the lab · GitHub Actions CI.
+
+## License
+
+[MIT](LICENSE) © Sodik Tursunboev

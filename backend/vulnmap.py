@@ -59,3 +59,13 @@ def ingest_trivy(conn, eid: int, text: str) -> dict:
     conn.commit()
     db.add_event(conn, eid, "INFO", f"Trivy import: {len(vulns)} vulnerabilities")
     return {"vulns_added": len(vulns)}
+
+
+def ingest_grype(conn, eid: int, text: str) -> dict:
+    """Import a grype image/SBOM scan into the vulnerabilities table."""
+    vulns = parsers.parse_grype(text)
+    for v in vulns:
+        db.add_vulnerability(conn, eid, v)
+    conn.commit()
+    db.add_event(conn, eid, "INFO", f"grype import: {len(vulns)} vulnerabilities")
+    return {"vulns_added": len(vulns)}

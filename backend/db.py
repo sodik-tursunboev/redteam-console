@@ -327,12 +327,17 @@ def mark_persistence_removed(conn, eid: int, pid: int) -> bool:
     return bool(cur.rowcount)
 
 
-def get_persistence(conn, eid: int) -> dict:
+OVERDUE_HOURS = 24   # a PLANTED item older than this is flagged until removed
+
+
+def get_persistence(conn, eid: int, overdue_hours: int = OVERDUE_HOURS) -> dict:
     rows = [dict(r) for r in conn.execute(
-        "SELECT id, host, mechanism, identifier, notes, status, planted_at, removed_at "
-        "FROM persistence WHERE engagement_id=? ORDER BY (status='REMOVED'), id DESC", (eid,))]
+        "SELECT id, host, mechanism, identifier, notes, status, planted_at, removed_at, "
+        "       (status='PLANTED' AND planted_at <= datetime('now', ?)) AS overdue "
+        "FROM persistence WHERE engagement_id=? ORDER BY (status='REMOVED'), id DESC",
+        (f"-{int(overdue_hours)} hours", eid))]
     outstanding = sum(1 for r in rows if r["status"] == "PLANTED")
-    return {"items": rows, "outstanding": outstanding}
+    return {"items": rows, "outstanding": outstanding, "overdue": sum(r["overdue"] for r in rows)}
 
 
 # --- reads for the UI ----------------------------------------------------

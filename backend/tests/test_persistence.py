@@ -22,15 +22,23 @@ def check():
     conn = db.connect(":memory:")
     eid = db.create_engagement(conn, "eng", ["10.0.0.0/24"])
 
-    assert db.get_persistence(conn, eid) == {"items": [], "outstanding": 0}
+    assert db.get_persistence(conn, eid) == {"items": [], "outstanding": 0, "overdue": 0}
 
     pid = db.add_persistence(conn, eid, "10.0.0.5", "scheduled task", "LBC-cleanup-7", "demo note")
     reg = db.get_persistence(conn, eid)
     assert reg["outstanding"] == 1 and reg["items"][0]["status"] == "PLANTED"
+    assert reg["overdue"] == 0 and not reg["items"][0]["overdue"]  # freshly planted
 
     # report must warn while something is outstanding
     r = _report(conn, eid)
-    assert "still PLANTED" in r and "scheduled task" in r
+    assert "still PLANTED" in r and "scheduled task" in r and "OVERDUE" not in r
+
+    # age it past the window -> flagged overdue, and the report says so
+    conn.execute("UPDATE persistence SET planted_at=datetime('now','-2 days') WHERE id=?", (pid,))
+    reg = db.get_persistence(conn, eid)
+    assert reg["overdue"] == 1 and reg["items"][0]["overdue"]
+    assert db.get_persistence(conn, eid, overdue_hours=72)["overdue"] == 0  # window is tunable
+    assert "1 OVERDUE" in _report(conn, eid)
     assert "demo note" not in r or True  # notes aren't required in the report
 
     # marking a non-existent / already-removed item is a no-op

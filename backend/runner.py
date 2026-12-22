@@ -102,6 +102,10 @@ TOOLS = {
     "snmp":    {"bin": "onesixtyone", "argv": lambda c: ["onesixtyone", c.target, "public"],
                 "read": "stdout", "phase": "enum", "parse": parsers.parse_snmp,
                 "sample": "snmp_sample.txt", "kind": "findings"},
+    # SSH configuration review: weak kex/cipher/mac/host-key algorithms + banner CVEs. READ.
+    "sshaudit": {"bin": "ssh-audit", "argv": lambda c: ["ssh-audit", "-j", c.target],
+                 "read": "stdout", "phase": "enum", "parse": parsers.parse_ssh_audit,
+                 "sample": "sshaudit_sample.json", "kind": "findings"},
     # Wave D: web app. sqlmap/dalfox are WRITE — a live run needs explicit approval.
     "feroxbuster": {"bin": "feroxbuster", "argv": lambda c: ["feroxbuster", "-u", c.target, "--json", "--silent"],
                     "read": "stdout", "phase": "web", "parse": parsers.parse_feroxbuster,

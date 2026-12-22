@@ -1,0 +1,27 @@
+{
+  "matches": [
+    {
+      "vulnerability": {"id": "CVE-2023-0286", "severity": "High",
+        "description": "X.400 address type confusion in X.509 GeneralName",
+        "cvss": [{"version": "3.1", "metrics": {"baseScore": 7.4}}]},
+      "artifact": {"name": "openssl", "version": "1.1.1k", "type": "deb"}
+    },
+    {
+      "vulnerability": {"id": "CVE-2022-37434", "severity": "Critical",
+        "description": "zlib inflateGetHeader heap-based buffer over-read",
+        "cvss": [{"version": "3.1", "metrics": {"baseScore": 9.8}}]},
+      "artifact": {"name": "zlib1g", "version": "1:1.2.11.dfsg-2", "type": "deb"}
+    },
+    {
+      "vulnerability": {"id": "CVE-2023-44487", "severity": "Medium",
+        "description": "HTTP/2 rapid reset can cause excessive resource use",
+        "cvss": []},
+      "artifact": {"name": "golang.org/x/net", "version": "v0.7.0", "type": "go-module"}
+    },
+    {
+      "vulnerability": {"severity": "Low", "description": "entry without an id is skipped"},
+      "artifact": {"name": "noid", "version": "0.0.1"}
+    }
+  ],
+  "source": {"type": "image", "target": {"userInput": "acme/web:1.4"}}
+}
