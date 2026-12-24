@@ -20,6 +20,7 @@ import intel
 import postex
 import report
 import runner
+import scope
 import vulnmap
 import webimport
 
@@ -92,6 +93,11 @@ def index():
 
 @app.post("/api/engagements")
 def new_engagement(body: NewEngagement):
+    bad = scope.unreadable(body.scope)
+    if bad:  # a skipped entry would silently widen or narrow what the client agreed to
+        raise HTTPException(400, f"cannot read these scope entries: {', '.join(bad)}. "
+                                 "Use an IP, 10.0.0.0/24, 10.0.0.1-20, a hostname or *.example.com, "
+                                 "with ! in front to exclude")
     eid = db.create_engagement(conn, body.name, body.scope)
     db.add_event(conn, eid, "INFO", f"engagement created with {len(body.scope)} scope entries")
     return db.get_engagement(conn, eid)
@@ -122,6 +128,8 @@ def run(eid: int, body: RunReq):
         raise HTTPException(403, str(exc))
     except runner.NeedsApproval as exc:
         raise HTTPException(428, str(exc))   # 428 Precondition Required
+    except runner.ToolFailed as exc:
+        raise HTTPException(502, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
