@@ -73,6 +73,13 @@ to analysis*:
 - **The tool gets exactly what was checked.** A target is one host, one `http(s)` URL or
   one IP range. It is parsed strictly and rebuilt before the check, so lists, logins and
   look-alike hosts are refused. A range must be fully in scope and hold no excluded address.
+- **Every scope entry must be understood.** An IP, `10.0.0.0/24`, `10.0.0.1-20`, a hostname
+  or `*.example.com`, with `!` in front to exclude. Anything else is rejected when the
+  engagement is created.
+- **Hostnames are looked up before a live run.** If the scope excludes addresses and the name
+  points to one of them, or does not resolve, the run is refused. The tool looks the name up
+  again itself, so a DNS record that changes in between is not caught. Excluding a hostname
+  does not exclude its IP: list both.
 - **No secrets at rest.** Credential objects record *which account works where* —
   never a password or hash. secretsdump / Responder / hashcat imports store
   identities and counts only.

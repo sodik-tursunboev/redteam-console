@@ -321,7 +321,7 @@
   <div id="newpop" class="pop hide">
     <span class="pl">New engagement</span>
     <input id="name" placeholder="engagement name">
-    <textarea id="scope" placeholder="scope — one per line&#10;10.10.10.0/24&#10;*.acme.test&#10;!10.10.10.1   (exclude)"></textarea>
+    <textarea id="scope" rows="6" placeholder="scope — one per line&#10;10.10.10.0/24&#10;*.acme.test&#10;!10.10.10.1&#10;!10.10.10.200-254&#10;(! excludes)"></textarea>
     <button class="btn go" onclick="createEng()"><svg class="ic"><use href="#i-plus"/></svg> Create engagement</button>
   </div>
 
@@ -367,8 +367,10 @@ function togglePop(){const p=$("newpop");p.classList.toggle("hide");if(!p.classL
 async function createEng(){
   const name=$("name").value.trim();if(!name)return;
   const scope=$("scope").value.split("\n").map(s=>s.trim()).filter(Boolean);
-  const e=await api("/engagements",{method:"POST",headers:{"content-type":"application/json"},
+  let e;
+  try{e=await api("/engagements",{method:"POST",headers:{"content-type":"application/json"},
     body:JSON.stringify({name,scope})});
+  }catch(err){toast(esc(err.message),false);return;}   // e.g. a scope entry that cannot be read
   $("name").value="";$("scope").value="";$("newpop").classList.add("hide");
   await loadList();select(e.id);
 }

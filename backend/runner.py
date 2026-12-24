@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -83,6 +84,7 @@ TOOLS = {
                   "passive": True,  # OSINT — queries public sources, never contacts the target
                   "parse": parsers.parse_subfinder, "sample": "subfinder_sample.txt", "kind": "hosts"},
     "dnsx":    {"bin": "dnsx",   "argv": _dnsx_argv,   "read": "stdout", "phase": "recon",
+                "dns_only": True,  # asks DNS servers, never connects to the address it finds
                 "parse": parsers.parse_dnsx,         "sample": "dnsx_sample.jsonl",  "kind": "hosts"},
     "gowitness": {"bin": "gowitness", "argv": _gowitness_argv, "read": "file", "phase": "recon",
                   "parse": parsers.parse_gowitness, "sample": "gowitness_sample.json", "kind": "loot"},
@@ -176,8 +178,35 @@ def _for_tool(tool: str, t: scope.Target) -> str:
     return t.host
 
 
+def _addresses(host: str) -> list[str]:
+    """Every IP a hostname points to; empty if it does not resolve."""
+    try:
+        return sorted({info[4][0].split("%")[0] for info in socket.getaddrinfo(host, None)})
+    except (OSError, UnicodeError):
+        return []
+
+
+def _excluded_address(host: str, entries: list[str]) -> str | None:
+    """Why a live run must not contact this hostname, judged by where it points. None if it may.
+
+    # ponytail: the tool looks the name up again, so a DNS record that changes in between is
+    #           not caught. Handing tools the IP instead would break virtual hosts and Kerberos.
+    """
+    if not scope.is_name(host) or not scope.excludes_addresses(entries):
+        return None
+    found = _addresses(host)
+    if not found:
+        return f"{host} does not resolve, so it cannot be checked against the excluded addresses"
+    hit = next((ip for ip in found if scope.is_excluded(ip, entries)), None)
+    return f"{host} points to {hit}, which is excluded" if hit else None
+
+
 class OutOfScope(Exception):
     pass
+
+
+class ToolFailed(Exception):
+    """The tool ran but timed out, crashed or gave output that cannot be read."""
 
 
 class NeedsApproval(Exception):
@@ -216,19 +245,21 @@ def run_tool(conn, eng: dict, tool: str, target: str,
     # --- the gate -------------------------------------------------------
     # Passive/OSINT tools (e.g. subfinder) query public sources and never contact
     # the target, so they are not scope-gated. Everything else fails closed.
-    msg = None
+    def refuse(why: str):
+        db.add_event(conn, eng["id"], "BLOCKED", f"{tool} refused: {why}")
+        raise OutOfScope(f"{tool} refused: {why}")
+
     try:
         parsed_target = scope.parse_target(target)
     except scope.BadTarget as exc:
-        msg = f"{tool} refused: {exc}"
-    else:
-        if not spec.get("passive") and not scope.in_scope(parsed_target.host, eng["scope"]):
-            msg = f"{tool} refused: {parsed_target.host} is out of scope"
-            if "/" in parsed_target.host:
-                msg += " (a range must be fully in scope and hold no excluded address)"
-    if msg:
-        db.add_event(conn, eng["id"], "BLOCKED", msg)
-        raise OutOfScope(msg)
+        refuse(str(exc))
+    if not spec.get("passive") and not scope.in_scope(parsed_target.host, eng["scope"]):
+        bad = [e for e in scope.unreadable(eng["scope"]) if e.strip().startswith("!") and e.strip("! ")]
+        if bad:
+            refuse(f"the scope has an exclusion that cannot be read ({', '.join(bad)}). "
+                   "Create a new engagement with it corrected")
+        refuse(f"{parsed_target.host} is out of scope" + (
+            " (a range must be fully in scope and hold no excluded address)" if "/" in parsed_target.host else ""))
     target = _for_tool(tool, parsed_target)  # from here on, only the checked form
 
     # --- write approval -------------------------------------------------
@@ -239,21 +270,31 @@ def run_tool(conn, eng: dict, tool: str, target: str,
         raise NeedsApproval(f"{tool} is a write/active test; a live run needs approval (sample mode is allowed)")
 
     want_live = not use_sample and shutil.which(spec["bin"]) is not None
+    if want_live and not spec.get("passive") and not spec.get("dns_only"):
+        why = _excluded_address(parsed_target.host, eng["scope"])
+        if why:
+            refuse(why)
     if want_live and spec.get("needs_wordlist") and not wordlist:
         raise ValueError(f"{tool} needs a wordlist to run live (or tick sample mode)")
     if want_live and spec.get("needs_creds") and not creds:
         raise ValueError(f"{tool} needs credentials to test (user:pass per line), or tick sample mode")
 
     # --- get raw output: live binary, or sample ------------------------
-    if not want_live:
-        with open(os.path.join(SAMPLES, spec["sample"]), encoding="utf-8") as f:
-            raw, source = f.read(), "sample"
-    elif tool == "netexec":
-        raw, source = _netexec_live(target, creds, protocol, timeout), "live"
-    else:
-        raw, source = _raw_output(spec, target, wordlist, timeout)
-
-    parsed = spec["parse"](raw)
+    source = "live" if want_live else "sample"
+    try:
+        if not want_live:
+            with open(os.path.join(SAMPLES, spec["sample"]), encoding="utf-8") as f:
+                raw = f.read()
+        elif tool == "netexec":
+            raw = _netexec_live(target, creds, protocol, timeout)
+        else:
+            raw, source = _raw_output(spec, target, wordlist, timeout)
+        parsed = spec["parse"](raw)
+    except Exception as exc:  # the target may have been touched, so the timeline must say so
+        why = (f"timed out after {timeout} s" if isinstance(exc, subprocess.TimeoutExpired)
+               else f"no readable result ({type(exc).__name__})")
+        db.add_event(conn, eng["id"], "RUN", f"{tool} ({source}) on {target} -> failed: {why}")
+        raise ToolFailed(f"{tool} failed: {why}") from exc
 
     # --- store ----------------------------------------------------------
     if spec["kind"] == "hosts":

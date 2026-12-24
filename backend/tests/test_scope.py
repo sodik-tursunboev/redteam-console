@@ -1,11 +1,12 @@
 """Scope gate tests. Run: python tests/test_scope.py (from backend/). No pytest needed."""
 import os
 import sys
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import runner  # noqa: E402
-from scope import BadTarget, in_scope, parse_target  # noqa: E402
+from scope import BadTarget, in_scope, parse_target, unreadable  # noqa: E402
 
 
 def check():
@@ -66,6 +67,28 @@ def check():
     assert in_scope("10.0.0.0/24", ["10.0.0.5"]) is False
     assert in_scope("2001:db8::/64", ["10.0.0.0/8", "2001:db8::/32"]) is True
 
+    # dash ranges, in both spellings, as inclusion and exclusion
+    for dash in ("!10.0.0.1-20", "!10.0.0.1-10.0.0.20", "! 10.0.0.1 - 20"):
+        s = ["10.0.0.0/24", dash]
+        assert [in_scope(f"10.0.0.{n}", s) for n in (0, 1, 13, 20, 21)] == [True, False, False, False, True], dash
+        assert in_scope("10.0.0.16/28", s) is False and in_scope("10.0.0.32/28", s) is True
+    assert in_scope("10.0.0.8/29", ["10.0.0.1-20"]) is True
+    assert in_scope("10.0.0.16/29", ["10.0.0.1-20"]) is False
+
+    # an IPv4 address written as IPv6 is the same machine
+    assert in_scope("::ffff:10.0.0.1", ["::/0", "10.0.0.0/24", "!10.0.0.1"]) is False
+    assert in_scope("10.0.0.1", ["10.0.0.0/24", "!::ffff:10.0.0.0/126"]) is False
+    assert in_scope("10.0.0.4", ["10.0.0.0/24", "!::ffff:10.0.0.0/126"]) is True
+
+    # an exclusion nobody can read blocks everything; an unreadable inclusion is only skipped
+    assert unreadable(["10.0.0.0/24", "10.0.0.1-20", "!*.a.test", "dc01", " ", "!2001:db8::/32"]) == []
+    for junk in ("10.0.0.*", "10.0.0", "10.0.0.05", "10.0.0.20-1", "10.0.0.1-300", "10.0.0.1 (exclude)",
+                 "http://vpn.acme.test/", "vpn.acme.test:443", "a.test,b.test", "*.*.test", "10.0.0.0/33"):
+        assert unreadable([junk, "!" + junk]) == [junk, "!" + junk], junk
+        assert in_scope("10.0.0.5", ["10.0.0.0/24", junk]) is True, junk
+        assert in_scope("10.0.0.5", ["10.0.0.0/24", "!" + junk]) is False, junk
+        assert in_scope("app.acme.test", ["*.acme.test", "!" + junk]) is False, junk
+
 
 def check_parse():
     ok = {
@@ -96,7 +119,7 @@ BAD = [
     "http://10.0.0.5/,http://8.8.8.8/", "10.0.0.5:80@8.8.8.8", "http://10.0.0.5@8.8.8.8/",
     "http://bob:hunter2@app.acme.test/", "http://8.8.8.8\\@10.0.0.5/", "app.acme.test/16", "app.acme.test/admin",
     "10.0.0.5/admin", "10.0.0.5/99", "file://10.0.0.5/etc/passwd", "http://", "http://%31.acme.test/",
-    "http://\uff56pn.acme.test/", "10.0.0.5:99999", "10.0.0.5:", "http://2001:db8::1/", "[10.0.0.5]x",
+    "http://\uff56pn.acme.test/", "10.0.0.5:99999", "10.0.0.5:", "10.0.0.1-20", "168430085", "http://2001:db8::1/", "[10.0.0.5]x",
 ]
 
 
@@ -111,22 +134,32 @@ def check_runner():
                 f.write("[]")
         return SimpleNamespace(stdout="")
 
-    real = runner.shutil, runner.subprocess, runner.db, runner.TOOLS
+    dns = {"vpn2.acme.test": ["10.0.0.9", "10.0.0.1"], "gone.acme.test": [],
+           "vpn6.acme.test": ["::ffff:10.0.0.1"]}
+    asked = []
+
+    def fake_dns(host):
+        asked.append(host)
+        return dns.get(host, ["10.0.0.7"])
+
+    real = runner.shutil, runner.subprocess, runner.db, runner.TOOLS, runner._addresses
+    runner._addresses = fake_dns
     runner.shutil = SimpleNamespace(which=lambda name: name)
-    runner.subprocess = SimpleNamespace(run=fake_run)
+    runner.subprocess = SimpleNamespace(run=fake_run, TimeoutExpired=TimeoutExpired)
     runner.db = SimpleNamespace(add_event=lambda conn, eid, kind, text: events.append((kind, text)))
     runner.TOOLS = {name: {**spec, "parse": lambda raw: []} for name, spec in runner.TOOLS.items()}
     eng = {"id": 1, "scope": ["10.0.0.0/24", "*.acme.test", "!10.0.0.1", "!vpn.acme.test"]}
     conn = SimpleNamespace(commit=lambda: None)
 
-    def go(tool, target):
+    def go(tool, target, eng=eng, **kw):
         launched.clear()
+        asked.clear()
         try:
-            runner.run_tool(conn, eng, tool, target, wordlist="words", creds="u:p", approved=True)
+            runner.run_tool(conn, eng, tool, target, wordlist="words", creds="u:p", approved=True, **kw)
         except runner.OutOfScope:
             assert events[-1][0] == "BLOCKED" and "hunter2" not in events[-1][1]
             return None
-        return launched[0]
+        return launched[0] if launched else ["sample"]
 
     try:
         for tool, spec in runner.TOOLS.items():
@@ -142,12 +175,63 @@ def check_runner():
         assert "10.0.0.64/26" in go("nmap", "10.0.0.70/26")
         assert go("ffuf", "http://FUZZ.acme.test")[2] == "http://fuzz.acme.test/FUZZ"  # the host is never fuzzed
         assert "10.0.0.5:2222" in go("sshaudit", "10.0.0.5:2222")
+
+        # a name that points to an excluded address, or nowhere, is not touched
+        for tool, spec in runner.TOOLS.items():
+            for name in ("vpn2.acme.test", "vpn6.acme.test", "gone.acme.test"):
+                free = spec.get("passive") or spec.get("dns_only")
+                assert (go(tool, name) is not None) is bool(free), (tool, name)
+                assert bool(asked) is not bool(free), (tool, name)
+        go("nmap", "vpn2.acme.test")
+        assert events[-1] == ("BLOCKED", "nmap refused: vpn2.acme.test points to 10.0.0.1, which is excluded")
+        # no lookup for sample mode, for an IP, or when no address is excluded
+        go("nmap", "vpn2.acme.test", use_sample=True)
+        assert events[-1][0] == "RUN" and not asked
+        assert go("nmap", "10.0.0.5") and not asked
+        assert go("nmap", "gone.acme.test", eng={"id": 1, "scope": ["*.acme.test", "!vpn.acme.test"]}) and not asked
+        # a run that fails has still touched the target, so it is on the timeline
+        def hang(argv, **_):
+            raise TimeoutExpired(argv, 300)
+
+        def garbage(raw):
+            raise SyntaxError("not XML")
+
+        for tool, spec in runner.TOOLS.items():
+            for broken in ({"run": hang}, {"parse": garbage}):
+                runner.subprocess.run = broken.get("run", fake_run)
+                spec["parse"] = broken.get("parse", lambda raw: [])
+                try:
+                    go(tool, "10.0.0.5")
+                except runner.ToolFailed:
+                    assert events[-1][0] == "RUN" and " on 10.0.0.5 -> failed: " in events[-1][1], (tool, events[-1])
+                else:
+                    raise AssertionError(f"{tool} hid a failure")
+        runner.subprocess.run = fake_run
+
+        # an old engagement with an exclusion nobody can read says so
+        assert go("nmap", "10.0.0.5", eng={"id": 1, "scope": ["10.0.0.0/24", "!10.0.0.*"]}) is None
+        assert "cannot be read (!10.0.0.*)" in events[-1][1]
     finally:
-        runner.shutil, runner.subprocess, runner.db, runner.TOOLS = real
+        runner.shutil, runner.subprocess, runner.db, runner.TOOLS, runner._addresses = real
+
+
+def check_new_engagement():
+    os.environ["RTC_DB"] = ":memory:"  # importing app opens its DB; keep it off disk
+    import app
+    before = len(app.engagements())
+    try:
+        app.new_engagement(app.NewEngagement(name="x", scope=["10.0.0.0/24", "!10.0.0.*"]))
+    except app.HTTPException as exc:
+        assert exc.status_code == 400 and "!10.0.0.*" in exc.detail and "10.0.0.0/24, " not in exc.detail.split(". ")[0]
+    else:
+        raise AssertionError("accepted a scope entry it cannot read")
+    assert len(app.engagements()) == before
+    assert app.new_engagement(app.NewEngagement(name="x", scope=["10.0.0.0/24", "!10.0.0.1-20"]))["scope"][1] == "!10.0.0.1-20"
 
 
 if __name__ == "__main__":
     check()
     check_parse()
     check_runner()
+    check_new_engagement()
     print("test_scope: all passed")
