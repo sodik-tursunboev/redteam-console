@@ -1,6 +1,7 @@
 """Tool runner: the ONLY path from the app to a target.
 
-Every run is scope-checked first (fails closed), then either shells out to the
+Every run is scope-checked first (fails closed): the target is parsed strictly, and
+the tool only ever gets what was checked, never the raw input. It then either shells out to the
 real tool or — when the binary is missing or sample mode is asked for — replays
 a saved sample so the console still demos offline. Output is parsed and written
 to the workspace, and every run (allowed or blocked) lands on the timeline.
@@ -16,7 +17,6 @@ import shutil
 import subprocess
 import tempfile
 from types import SimpleNamespace
-from urllib.parse import urlparse
 
 import db
 import parsers
@@ -162,11 +162,18 @@ def _netexec_live(target: str, creds: str, protocol: str | None, timeout: int) -
                 os.unlink(p)
 
 
-def _host_of(target: str) -> str:
-    """Pull the host/IP out of a URL or host:port so the gate checks the real host."""
-    if "://" in target:
-        return urlparse(target).hostname or target
-    return target.split("/")[0].split(":")[0]
+# What each tool is given of the checked target. Everything else gets the bare host (or range).
+_URL_TOOLS = {"nuclei", "ffuf", "httpx", "whatweb", "gowitness", "nikto", "testssl",
+              "feroxbuster", "wpscan", "sqlmap", "dalfox", "arjun"}
+_PORT_TOOLS = {"sshaudit"}
+
+
+def _for_tool(tool: str, t: scope.Target) -> str:
+    if tool in _URL_TOOLS:
+        return t.text
+    if tool in _PORT_TOOLS and t.port:
+        return f"[{t.host}]:{t.port}" if ":" in t.host else f"{t.host}:{t.port}"
+    return t.host
 
 
 class OutOfScope(Exception):
@@ -206,15 +213,23 @@ def run_tool(conn, eng: dict, tool: str, target: str,
     if tool not in TOOLS:
         raise ValueError(f"unknown tool: {tool}")
     spec = TOOLS[tool]
-    host = _host_of(target)
-
     # --- the gate -------------------------------------------------------
     # Passive/OSINT tools (e.g. subfinder) query public sources and never contact
     # the target, so they are not scope-gated. Everything else fails closed.
-    if not spec.get("passive") and not scope.in_scope(host, eng["scope"]):
-        msg = f"{tool} refused: {host} is out of scope"
+    msg = None
+    try:
+        parsed_target = scope.parse_target(target)
+    except scope.BadTarget as exc:
+        msg = f"{tool} refused: {exc}"
+    else:
+        if not spec.get("passive") and not scope.in_scope(parsed_target.host, eng["scope"]):
+            msg = f"{tool} refused: {parsed_target.host} is out of scope"
+            if "/" in parsed_target.host:
+                msg += " (a range must be fully in scope and hold no excluded address)"
+    if msg:
         db.add_event(conn, eng["id"], "BLOCKED", msg)
         raise OutOfScope(msg)
+    target = _for_tool(tool, parsed_target)  # from here on, only the checked form
 
     # --- write approval -------------------------------------------------
     # A WRITE/active test changes target state. A live run (use_sample=False) must
