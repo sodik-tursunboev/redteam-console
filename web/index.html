@@ -486,7 +486,7 @@ async function select(id){
                 <option value="kerbrute">kerbrute ⚠ spray</option>
                 <option value="getuserspns">GetUserSPNs</option><option value="getnpusers">GetNPUsers</option></optgroup>
             </select>
-            <input id="target" placeholder="target (in scope) — 10.10.10.5 or http://web.acme.test" style="flex:1;min-width:220px">
+            <input id="target" placeholder="one target (in scope): 10.10.10.5, 10.10.10.64/26 or http://web.acme.test" style="flex:1;min-width:220px">
             <label class="ck"><input type="checkbox" id="sample" checked onchange="syncMode()"> sample</label>
             <label class="ck" title="required for a live write/active test"><input type="checkbox" id="approve"> approve write</label>
             <button class="btn go" onclick="runTool()">${icon("run")} Run</button>

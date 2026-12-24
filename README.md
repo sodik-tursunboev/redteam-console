@@ -70,6 +70,9 @@ to analysis*:
 - **Scope gate, fail-closed.** No scope, no target, or an out-of-scope / `!excluded`
   host → refused and logged as `BLOCKED` ([`backend/scope.py`](backend/scope.py)).
   Exclusions always win.
+- **The tool gets exactly what was checked.** A target is one host, one `http(s)` URL or
+  one IP range. It is parsed strictly and rebuilt before the check, so lists, logins and
+  look-alike hosts are refused. A range must be fully in scope and hold no excluded address.
 - **No secrets at rest.** Credential objects record *which account works where* —
   never a password or hash. secretsdump / Responder / hashcat imports store
   identities and counts only.
