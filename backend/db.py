@@ -10,6 +10,33 @@ import datetime
 import hashlib
 import json
 import sqlite3
+import threading
+
+
+class _Conn(sqlite3.Connection):
+    """One shared connection is used across FastAPI's threadpool (a page refresh
+    fires ~8 parallel requests). A raw sqlite3 connection is not safe for
+    concurrent use and raises 'bad parameter or other API misuse' under load, so
+    serialize every statement on one reentrant lock. Ample for this app's volume.
+    # ponytail: global lock; per-request connections if write throughput ever matters.
+    """
+    _lock = threading.RLock()
+
+    def execute(self, *a, **k):
+        with self._lock:
+            return super().execute(*a, **k)
+
+    def executemany(self, *a, **k):
+        with self._lock:
+            return super().executemany(*a, **k)
+
+    def executescript(self, *a, **k):
+        with self._lock:
+            return super().executescript(*a, **k)
+
+    def commit(self, *a, **k):
+        with self._lock:
+            return super().commit(*a, **k)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS engagements(
@@ -130,7 +157,7 @@ CREATE TABLE IF NOT EXISTS persistence(
 
 
 def connect(path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, check_same_thread=False)
+    conn = sqlite3.connect(path, check_same_thread=False, factory=_Conn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)

@@ -142,8 +142,9 @@ storage, timeline, graph, report and intel analysis for free.
 
 ## Stack
 
-Python · FastAPI · stdlib `sqlite3` · single-file vanilla-JS UI · Cytoscape (vendored,
-offline) · Ollama for the optional local AI · Docker for the lab · GitHub Actions CI.
+Python · FastAPI · stdlib `sqlite3` · single-file vanilla-JS UI · **three.js /
+3d-force-graph** for the 3D identity graph (vendored, offline) · Ollama for the
+optional local AI · Docker for the lab · GitHub Actions CI.
 
 ## License
 
