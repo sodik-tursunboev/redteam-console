@@ -52,7 +52,7 @@ class RunReq(BaseModel):
 class IngestReq(BaseModel):
     kind: str = "bloodhound"        # "bloodhound" (SharpHound) or "certipy" (ADCS)
     source: str | None = None       # "sample" to load the bundled data
-    json: str | None = None         # raw JSON content
+    content: str | None = None      # raw export content (when not using a bundled sample)
 
 
 class PersistenceReq(BaseModel):
@@ -165,10 +165,10 @@ def ingest_ad(eid: int, body: IngestReq):
     if body.source == "sample":
         with open(os.path.join(SAMPLES, _SAMPLE_FILE[body.kind]), encoding="utf-8") as f:
             text = f.read()
-    elif body.json:
-        text = body.json
+    elif body.content:
+        text = body.content
     else:
-        raise HTTPException(400, "provide source='sample' or json=<content>")
+        raise HTTPException(400, "provide source='sample' or content=<export>")
     return _INGEST[body.kind](conn, eid, text)
 
 
