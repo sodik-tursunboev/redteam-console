@@ -75,6 +75,40 @@ def check_stays_on_the_checked_host():
         assert lab.argv[lab.argv.index("--dc") + 1] == "acme.test", lab.argv
 
 
+def check_wordlist_cannot_replace_the_host():
+    """ffuf reads -w as "file:KEYWORD" and as a comma list. With the keyword web.acme.test, each line
+    of the file would take the place of the checked host in the URL."""
+    with tempfile.TemporaryDirectory() as d, Lab("import sys; open(sys.argv[8], 'w').write('{}')") as lab:
+        words = os.path.join(d, "words.txt")
+        with open(words, "w", encoding="utf-8") as f:
+            f.write("admin\n")
+        for bad in (words + ":web.acme.test", words + "," + words + ":web.acme.test", "-", "-w", d,
+                    os.path.join(d, "missing.txt")):
+            refused(ValueError, lab.go, "ffuf", "http://web.acme.test/", wordlist=bad)
+            assert lab.argv is None, (bad, lab.argv)
+        lab.go("ffuf", "http://web.acme.test/", wordlist=words)
+        assert lab.argv[lab.argv.index("-w") + 1] == os.path.abspath(words), lab.argv
+
+
+def check_target_is_not_a_file():
+    """nikto -h, nxc and dnsx -d open a file with the target's name and take the targets from it."""
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory() as d, Lab() as lab:
+        os.chdir(d)
+        try:
+            with open("web.acme.test", "w", encoding="utf-8") as f:
+                f.write("8.8.8.8\n")
+            os.mkdir("acme.test")
+            for tool in ("nikto", "netexec", "dnsx"):
+                refused(runner.OutOfScope, lab.go, tool, "web.acme.test", creds="u:p")
+                assert lab.argv is None and lab.last()[0] == "BLOCKED", (tool, lab.argv)
+                lab.go(tool, "acme.test", creds="u:p")  # a folder is not read as a list
+                assert lab.argv, tool
+            assert lab.go("nikto", "web.acme.test", use_sample=True)["source"] == "sample"
+        finally:
+            os.chdir(here)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("check_"):

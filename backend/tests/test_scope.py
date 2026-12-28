@@ -155,7 +155,7 @@ def check_runner():
         launched.clear()
         asked.clear()
         try:
-            runner.run_tool(conn, eng, tool, target, wordlist="words", creds="u:p", approved=True, **kw)
+            runner.run_tool(conn, eng, tool, target, wordlist=__file__, creds="u:p", approved=True, **kw)
         except runner.OutOfScope:
             assert events[-1][0] == "BLOCKED" and "hunter2" not in events[-1][1]
             return None

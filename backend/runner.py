@@ -217,6 +217,15 @@ class NeedsApproval(Exception):
     """A live write/active test was requested without approval."""
 
 
+def _wordlist(path: str) -> str:
+    """The wordlist as one absolute file path. ffuf also reads "file:KEYWORD" and "file,file": with
+    the target's host as the keyword, lines of the file would replace the host that was checked."""
+    full = os.path.abspath(path)
+    if not os.path.isfile(full) or any(c in os.path.splitdrive(full)[1] for c in ":,"):
+        raise ValueError("the wordlist must be one existing file, with no ':' or ',' in its path")
+    return full
+
+
 def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> tuple[str, str]:
     """Return (raw_output, source). Live binary if present, else the saved sample."""
     if shutil.which(spec["bin"]) is None:
@@ -278,8 +287,13 @@ def run_tool(conn, eng: dict, tool: str, target: str,
         why = _excluded_address(parsed_target.host, eng["scope"])
         if why:
             refuse(why)
-    if want_live and spec.get("needs_wordlist") and not wordlist:
-        raise ValueError(f"{tool} needs a wordlist to run live (or tick sample mode)")
+    if want_live and os.path.isfile(target):  # nikto, nxc and dnsx would read their targets from it
+        refuse("a file in the console's working folder has the same name as the target, "
+               "and some tools would take their targets from that file. Move or rename it")
+    if want_live and spec.get("needs_wordlist"):
+        if not wordlist:
+            raise ValueError(f"{tool} needs a wordlist to run live (or tick sample mode)")
+        wordlist = _wordlist(wordlist)
     if want_live and spec.get("needs_creds") and not creds:
         raise ValueError(f"{tool} needs credentials to test (user:pass per line), or tick sample mode")
 
