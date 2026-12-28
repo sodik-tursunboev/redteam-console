@@ -22,6 +22,7 @@ class Target(NamedTuple):
 
 
 _HOST = re.compile(r"(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*")
+_IPISH = re.compile(r"0x[0-9a-f]+(\.[0-9a-fx]+)*|[0-9]+(\.[0-9x]+)+")
 _DASH = re.compile(r"([0-9]+(?:\.[0-9]+){3})\s*-\s*([0-9]+(?:\.[0-9]+){3}|[0-9]+)")
 _AUTHORITY = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::([0-9]{1,5}))?")
 _URL = re.compile(r"(https?)://([^/?#]*)([^#]*)(?:#.*)?", re.I)
@@ -53,7 +54,7 @@ def parse_target(raw: str) -> Target:
         scheme, authority, rest = "", s.lower(), ""
         if "/" in s:
             net = _as_net(authority)
-            if net is None:
+            if net is None or "%" in s:
                 raise BadTarget("use an IP range such as 10.0.0.0/28, or a full http:// or https:// URL")
             return Target(str(net), "", str(net))
 
@@ -86,8 +87,12 @@ def _as_net(s: str):
 
 
 def _is_host(s: str) -> bool:
-    # The last label needs a letter: "10.0.0", "10.0.0.05" or "10.0.0.1-20" is a mistyped IP, not a name.
-    return bool(_HOST.fullmatch(s)) and any(c.isalpha() for c in s.rsplit(".", 1)[-1])
+    # A mistyped or shorthand IP is not a name: "10.0.0", "10.0.0.05", "10.0.0.1-20", "10.0.0.x", "0x0a000001".
+    # Read as a name it would match nothing, so an exclusion like !10.0.0.x would protect nothing.
+    if not _HOST.fullmatch(s) or _IPISH.fullmatch(s):
+        return False
+    _, dot, last = s.rpartition(".")
+    return bool(re.fullmatch(r"[a-z][a-z0-9_-]+", last)) if dot else any(c.isalpha() for c in s)
 
 
 def _read_entry(entry: str):
