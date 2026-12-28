@@ -132,7 +132,7 @@ def check_runner():
         if "-o" in argv and argv[0] == "ffuf" or argv[0] in ("masscan", "gowitness"):
             with open(argv[-2] if argv[0] == "ffuf" else argv[-1], "w", encoding="utf-8") as f:
                 f.write("[]")
-        return ""
+        return "", 0
 
     dns = {"vpn2.acme.test": ["10.0.0.9", "10.0.0.1"], "gone.acme.test": [],
            "vpn6.acme.test": ["::ffff:10.0.0.1"]}

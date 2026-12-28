@@ -219,6 +219,52 @@ def check_odd_bytes_do_not_hide_results():
         assert lab.go("gowitness")["count"] == 1
 
 
+def check_no_invented_results():
+    """A live run that could not happen must not fill the client's workspace with the bundled demo data,
+    and must not be reported as "0 findings"."""
+    with Lab(installed=False) as lab:
+        for tool in runner.TOOLS:
+            assert "not installed" in refused(ValueError, lab.go, tool, creds="u:p", wordlist=__file__), tool
+        ws = db.get_workspace(lab.conn, lab.eng["id"])
+        assert not any(ws.values()), ws
+        assert lab.go("nmap", use_sample=True)["source"] == "sample"
+    # wrong flags, or another program with the same name (Python's own "httpx" command)
+    with Lab("import sys; print('usage: ...'); sys.exit(2)") as lab:
+        for tool in ("httpx", "getuserspns", "whatweb", "netexec"):
+            assert "exit code 2" in refused(runner.ToolFailed, lab.go, tool, creds="u:p"), tool
+            assert "failed: exit code 2" in lab.last()[1]
+    # ssh-audit and testssl use the exit code to say that they found something
+    with Lab("import sys; print('{\"url\": \"http://10.0.0.5\"}'); sys.exit(3)") as lab:
+        assert lab.go("httpx")["count"] == 1
+    # a tool that was killed has not finished, whatever it had printed
+    if os.name != "nt":
+        with Lab("import os; print('{\"url\": \"http://10.0.0.5\"}', flush=True); os.kill(os.getpid(), 9)") as lab:
+            assert "killed" in refused(runner.ToolFailed, lab.go, "httpx")
+
+
+def check_the_timeline_knows_before_the_target():
+    """If the console dies during a scan, the timeline must already say that the target was contacted."""
+    seen = []
+    with Lab() as lab:
+        real = runner._run
+        runner._run = lambda argv, timeout: seen.append(lab.last()) or real(argv, timeout)
+        try:
+            lab.go("nuclei", "http://web.acme.test/")
+            lab.go("netexec", creds="u:hunter2")
+        finally:
+            runner._run = real
+        assert seen == [("RUN", "nuclei (live) on http://web.acme.test/ started"),
+                        ("RUN", "netexec (live) on 10.0.0.5 started")], seen
+        # results that cannot be stored are a failed run, not a server error that nobody sees
+        spec = runner.TOOLS["httpx"]
+        runner.TOOLS["httpx"] = {**spec, "parse": lambda raw: [{"name": {"not": "text"}}]}
+        try:
+            refused(runner.ToolFailed, lab.go, "httpx")
+            assert "failed" in lab.last()[1]
+        finally:
+            runner.TOOLS["httpx"] = spec
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("check_"):

@@ -1,6 +1,7 @@
 """Wave D web tools + WRITE-approval workflow. Run: python tests/test_webapp.py."""
 import os
 import sys
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(HERE)
@@ -45,12 +46,20 @@ def check():
     except runner.NeedsApproval:
         pass
 
-    # live write WITH approval -> allowed (falls back to sample here since binary absent)
-    r = runner.run_tool(conn, eng, "dalfox", "http://web.acme.test", use_sample=False, approved=True)
-    assert r["source"] == "sample" and r["count"] == 2
-
-    # a READ tool needs no approval for a live run
-    assert runner.run_tool(conn, eng, "feroxbuster", "http://web.acme.test", use_sample=False)["count"] == 4
+    # live write WITH approval -> passes the gate, and so does a READ tool without one. The binary is
+    # taken as missing: a live run then says so, it never answers with the sample
+    findings = len(db.get_workspace(conn, eid)["findings"])
+    real, runner.shutil = runner.shutil, SimpleNamespace(which=lambda name: None)
+    try:
+        for tool, approved in (("dalfox", True), ("feroxbuster", False)):
+            try:
+                runner.run_tool(conn, eng, tool, "http://web.acme.test", use_sample=False, approved=approved)
+                raise AssertionError(f"{tool} ran live without a binary")
+            except ValueError as exc:
+                assert "not installed" in str(exc), exc
+    finally:
+        runner.shutil = real
+    assert len(db.get_workspace(conn, eid)["findings"]) == findings
 
     # out-of-scope still wins over approval
     try:

@@ -2,8 +2,8 @@
 
 Every run is scope-checked first (fails closed): the target is parsed strictly, and
 the tool only ever gets what was checked, never the raw input. It then either starts the
-real tool or — when the binary is missing or sample mode is asked for — replays
-a saved sample so the console still demos offline. Output is parsed and written
+real tool or — in sample mode — replays a saved sample so the console still demos
+offline. A live run never falls back to the sample. Output is parsed and written
 to the workspace, and every run (allowed or blocked) lands on the timeline.
 
 A tool reads its output either from stdout (nmap, nuclei) or from a temp file it
@@ -184,9 +184,9 @@ def _text(f) -> str:
     return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
 
 
-def _run(argv: list[str], timeout: int) -> str:
-    """Run one tool, without a shell, and return what it printed. It gets no input: nuclei and httpx
-    would read more targets from it. Whatever the tool started is stopped when this returns."""
+def _run(argv: list[str], timeout: int) -> tuple[str, int]:
+    """Run one tool, without a shell, and return what it printed and its exit code. It gets no
+    input: nuclei and httpx would read more targets from it. Whatever it started ends with it."""
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
                                 start_new_session=True)  # its own process group, for _kill_tree
@@ -209,13 +209,16 @@ def _run(argv: list[str], timeout: int) -> str:
         if _closing.is_set():
             raise _NoResult("stopped, because the console was closed")
         out.seek(0)
-        return _text(out)
+        printed = _text(out)
+        if proc.returncode < 0:  # POSIX: out of memory, or someone stopped it. The output is cut off
+            raise _NoResult(f"killed by signal {-proc.returncode}")
+        return printed, proc.returncode
 
 
 _NXC_PROTOCOLS = ("smb", "winrm", "ssh", "ldap", "mssql")
 
 
-def _netexec_live(target: str, creds: str, protocol: str, timeout: int) -> str:
+def _netexec_live(target: str, creds: str, protocol: str, timeout: int) -> tuple[str, int]:
     """Live NetExec run. Passwords are written to a temp file used only for the
     test, then deleted — they are never stored, parsed, or logged.
     # ponytail: untested in this env (no nxc on Windows); the parser is the
@@ -295,26 +298,61 @@ def _wordlist(path: str) -> str:
     return full
 
 
-def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> tuple[str, str]:
-    """Return (raw_output, source). Live binary if present, else the saved sample."""
-    if shutil.which(spec["bin"]) is None:
-        with open(os.path.join(SAMPLES, spec["sample"]), encoding="utf-8") as f:
-            return f.read(), "sample"
-
+def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> tuple[str, int]:
+    """Run the tool and return (raw_output, exit code)."""
     out_path = None
     try:
         if spec["read"] == "file":
             fd, out_path = tempfile.mkstemp(suffix=".json")
             os.close(fd)
         ctx = SimpleNamespace(target=target, out=out_path, wordlist=wordlist)
-        printed = _run(spec["argv"](ctx), timeout)
+        printed, code = _run(spec["argv"](ctx), timeout)
         if spec["read"] == "stdout":
-            return printed, "live"
+            return printed, code
         with open(out_path, "rb") as f:
-            return _text(f), "live"
+            return _text(f), code
     finally:
         if out_path and os.path.exists(out_path):
             os.unlink(out_path)
+
+
+def _store(conn, eid: int, tool: str, kind: str, parsed: list[dict]) -> str:
+    """Write the parsed results to the workspace and return the summary for the timeline."""
+    if kind == "hosts":
+        for h in parsed:
+            hid = db.upsert_host(conn, eid, h["address"], h["hostnames"])
+            for s in h["services"]:
+                db.upsert_service(conn, hid, s)
+        count = sum(len(h["services"]) for h in parsed)
+        summary = f"{len(parsed)} hosts, {count} open services"
+    elif kind == "creds":
+        valid = [c for c in parsed if c.get("valid")]
+        admins = sum(1 for c in valid if c.get("admin"))
+        for c in valid:
+            db.add_credential(conn, eid, c, tool)
+            label = ((c.get("domain") + "\\") if c.get("domain") else "") + c["user"]
+            db.add_finding(conn, eid, tool, {
+                "name": f"valid credential: {label}",
+                "severity": "high" if c.get("admin") else "medium",
+                "host": c.get("host"),
+                "matched_at": f"{c.get('protocol')}" + (" · admin access" if c.get("admin") else ""),
+                "template": None,
+            })
+        summary = f"{len(valid)} valid credentials ({admins} admin)"  # no passwords in the summary
+    elif kind == "loot":
+        for it in parsed:
+            db.add_loot(conn, eid, it["name"], it.get("host"), it.get("kind"), None, it.get("notes"))
+        summary = f"{len(parsed)} loot items"
+    elif kind == "endpoints":
+        for ep in parsed:
+            db.upsert_endpoint(conn, eid, ep)
+        summary = f"{len(parsed)} endpoints"
+    else:
+        for f in parsed:
+            db.add_finding(conn, eid, tool, f)
+        summary = f"{len(parsed)} findings"
+    conn.commit()
+    return summary
 
 
 def run_tool(conn, eng: dict, tool: str, target: str,
@@ -351,7 +389,10 @@ def run_tool(conn, eng: dict, tool: str, target: str,
         db.add_event(conn, eng["id"], "INFO", f"{tool} live run blocked — approval required")
         raise NeedsApproval(f"{tool} is a write/active test; a live run needs approval (sample mode is allowed)")
 
-    want_live = not use_sample and shutil.which(spec["bin"]) is not None
+    want_live = not use_sample
+    if want_live and shutil.which(spec["bin"]) is None:
+        raise ValueError(f"{spec['bin']} is not installed here, so {tool} cannot run live. "
+                         "Tick sample mode to replay its saved demo output instead")
     if want_live and not spec.get("passive") and not spec.get("dns_only"):
         why = _excluded_address(parsed_target.host, eng["scope"])
         if why:
@@ -371,57 +412,26 @@ def run_tool(conn, eng: dict, tool: str, target: str,
             raise ValueError(f"the protocol must be one of {', '.join(_NXC_PROTOCOLS)}")
 
     # --- get raw output: live binary, or sample ------------------------
-    source = "live" if want_live else "sample"
+    source, code = "live" if want_live else "sample", 0
+    if want_live:  # before the target is touched, in case the console does not live to see the end
+        db.add_event(conn, eng["id"], "RUN", f"{tool} (live) on {target} started")
     try:
         if not want_live:
             with open(os.path.join(SAMPLES, spec["sample"]), encoding="utf-8") as f:
                 raw = f.read()
         elif tool == "netexec":
-            raw = _netexec_live(target, creds, protocol, timeout)
+            raw, code = _netexec_live(target, creds, protocol, timeout)
         else:
-            raw, source = _raw_output(spec, target, wordlist, timeout)
+            raw, code = _raw_output(spec, target, wordlist, timeout)
         parsed = spec["parse"](raw)
+        if code and not parsed:  # not on its own: ssh-audit, testssl and wpscan use it for "found something"
+            raise _NoResult(f"exit code {code} and no result")
+        summary = _store(conn, eng["id"], tool, spec["kind"], parsed)
     except Exception as exc:  # the target may have been touched, so the timeline must say so
         why = (f"timed out after {timeout} s" if isinstance(exc, subprocess.TimeoutExpired)
                else str(exc) if isinstance(exc, _NoResult) else f"no readable result ({type(exc).__name__})")
         db.add_event(conn, eng["id"], "RUN", f"{tool} ({source}) on {target} -> failed: {why}")
         raise ToolFailed(f"{tool} failed: {why}") from exc
-
-    # --- store ----------------------------------------------------------
-    if spec["kind"] == "hosts":
-        for h in parsed:
-            hid = db.upsert_host(conn, eng["id"], h["address"], h["hostnames"])
-            for s in h["services"]:
-                db.upsert_service(conn, hid, s)
-        count = sum(len(h["services"]) for h in parsed)
-        summary = f"{len(parsed)} hosts, {count} open services"
-    elif spec["kind"] == "creds":
-        valid = [c for c in parsed if c.get("valid")]
-        admins = sum(1 for c in valid if c.get("admin"))
-        for c in valid:
-            db.add_credential(conn, eng["id"], c, tool)
-            label = ((c.get("domain") + "\\") if c.get("domain") else "") + c["user"]
-            db.add_finding(conn, eng["id"], tool, {
-                "name": f"valid credential: {label}",
-                "severity": "high" if c.get("admin") else "medium",
-                "host": c.get("host"),
-                "matched_at": f"{c.get('protocol')}" + (" · admin access" if c.get("admin") else ""),
-                "template": None,
-            })
-        summary = f"{len(valid)} valid credentials ({admins} admin)"  # no passwords in the summary
-    elif spec["kind"] == "loot":
-        for it in parsed:
-            db.add_loot(conn, eng["id"], it["name"], it.get("host"), it.get("kind"), None, it.get("notes"))
-        summary = f"{len(parsed)} loot items"
-    elif spec["kind"] == "endpoints":
-        for ep in parsed:
-            db.upsert_endpoint(conn, eng["id"], ep)
-        summary = f"{len(parsed)} endpoints"
-    else:
-        for f in parsed:
-            db.add_finding(conn, eng["id"], tool, f)
-        summary = f"{len(parsed)} findings"
-    conn.commit()
 
     db.add_event(conn, eng["id"], "RUN", f"{tool} ({source}) on {target} -> {summary}")
     return {"tool": tool, "source": source, "summary": summary, "count": len(parsed)}
