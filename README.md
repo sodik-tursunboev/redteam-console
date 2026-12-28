@@ -82,6 +82,9 @@ to analysis*:
   points to one of them, or does not resolve, the run is refused. The tool looks the name up
   again itself, so a DNS record that changes in between is not caught. Excluding a hostname
   does not exclude its IP: list both.
+- **No login, this computer only.** The console refuses requests from other machines and from
+  other websites. To use it from elsewhere, open an SSH tunnel.
+- **Redirects are not followed to another host**, except by gowitness, which is a browser.
 - **One exception to the scope gate:** subfinder asks public sources only and never contacts
   the target, so its domain is not checked.
 - **What Verify shows.** Every event is hashed together with the one before it, so an event
