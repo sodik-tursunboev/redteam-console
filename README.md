@@ -39,7 +39,9 @@ to analysis*:
 - **A local AI pentester (optional).** A small local model (via Ollama, 4 GB-VRAM
   friendly) answers questions **grounded on this engagement's real evidence** — so a
   3B model stays honest instead of hallucinating. It advises and cites; it never
-  fires a tool and never writes exploit code. Your data never leaves the machine.
+  fires a tool and never writes exploit code. Your data never leaves the machine:
+  only a model on a loopback address is used, without a proxy, and Ollama's cloud
+  models are refused.
 - **Evidence you can defend.** A **tamper-evident, hash-chained timeline** (with a
   `verify` check), optional **SHA-256 on captured loot**, and a printable report
   that separates confirmed findings from unverified leads.
@@ -80,6 +82,19 @@ to analysis*:
   points to one of them, or does not resolve, the run is refused. The tool looks the name up
   again itself, so a DNS record that changes in between is not caught. Excluding a hostname
   does not exclude its IP: list both.
+- **No login, this computer only.** The console refuses requests from other machines and from
+  other websites. To use it from elsewhere, open an SSH tunnel.
+- **Redirects are not followed to another host**, except by gowitness, which is a browser.
+- **One exception to the scope gate:** subfinder asks public sources only and never contacts
+  the target, so its domain is not checked.
+- **What Verify shows.** Every event is hashed together with the one before it, so an event
+  that was edited, removed (also at the end), inserted or moved is found. The chain holds no
+  secret: someone who can write to the database file can rebuild all of it. Keep a report
+  somewhere else; it prints the number of events and the start of the head hash.
+- **The workspace file is not encrypted.** `backend/redteam.db` (or the path in `RTC_DB`) names
+  hosts, accounts and weaknesses. On Linux and macOS only its owner can read it; on Windows it
+  has the permissions of its folder. There is no delete button: to remove the client's data,
+  delete the file.
 - **No secrets at rest.** Credential objects record *which account works where* —
   never a password or hash. secretsdump / Responder / hashcat imports store
   identities and counts only.
@@ -101,7 +116,8 @@ uvicorn app:app            # open http://127.0.0.1:8000
 
 **Sample mode (default):** every tool ships saved output in `backend/samples/`, so
 the whole console demos **end-to-end offline with no tools installed** (great on
-Windows). Untick *sample* on a Kali box to run the real binaries.
+Windows). Untick *sample* on a Kali box to run the real binaries; if a
+tool is missing, the run fails and never stores demo data in its place.
 
 ### 90-second demo
 1. **New engagement** → scope `10.10.10.0/24`, `*.acme.test`, and an exclusion `!10.10.10.1`.
@@ -111,7 +127,7 @@ Windows). Untick *sample* on a Kali box to run the real binaries.
 5. **Intel →** the console ranks your next moves, scores host risk, and shows each owned principal's blast radius.
 6. **Post-exploitation →** import linpeas / a Sliver session / MSF loot.
 7. Try `nmap` on `8.8.8.8` → **refused**, logged BLOCKED.
-8. **Report** → a printable HTML report; **Verify** proves the timeline wasn't altered.
+8. **Report** → a printable HTML report; **Verify** checks the timeline's hash chain.
 9. *(Optional)* **AI Pentester →** with [Ollama](https://ollama.com) running and `ollama pull qwen2.5:3b`, ask *"what's my fastest path to Domain Admin?"* — grounded on the real workspace.
 
 ## Tests
@@ -120,7 +136,7 @@ No framework — plain `assert` files, run offline against the samples:
 
 ```bash
 cd backend
-for t in tests/test_*.py; do python "$t"; done   # 22 suites
+for t in tests/test_*.py; do python "$t" || break; done
 ```
 
 Security-critical paths (scope gate, approvals, tamper-evident audit, no-secrets,
@@ -132,7 +148,7 @@ the intel correlation engine, the AI grounding + safety prompt) each have a name
 backend/
   scope.py        # fail-closed scope gate (+ !exclusions)        <- security-critical
   parsers.py      # tool output -> dicts (pure, tested vs samples/)
-  runner.py       # scope-checked subprocess wrapper + sample fallback
+  runner.py       # scope-checked subprocess wrapper, or sample replay
   db.py           # sqlite workspace, AD graph, tamper-evident timeline
   adgraph.py / attackpaths.py   # SharpHound/certipy ingest + BFS attack paths
   vulnmap.py / credimport.py / webimport.py / postex.py   # importers

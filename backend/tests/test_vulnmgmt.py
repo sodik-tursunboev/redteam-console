@@ -41,7 +41,7 @@ def check():
     conn.commit()
     tech = attack_map.observed(db.get_workspace(conn, eid),
                                [("A", "ACME", "DCSync"), ("B", "DC", "AllowedToAct")],
-                               {"items": [{"id": 1}]})
+                               {"items": [{"id": 1, "mechanism": "scheduled task"}]})
     ids = {t["id"] for t in tech}
     assert "T1558.003" in ids   # kerberoast
     assert "T1078" in ids       # valid accounts

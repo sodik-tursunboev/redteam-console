@@ -6,9 +6,11 @@ here), so it's worth keeping explicit.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 
@@ -21,6 +23,29 @@ class _Conn(sqlite3.Connection):
     # ponytail: global lock; per-request connections if write throughput ever matters.
     """
     _lock = threading.RLock()
+    _depth = 0
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """All writes in the block are kept, or none. No other thread or process can write in
+        between, so a read followed by a write is safe here. Nests: the outermost block commits,
+        and commit() inside a block does nothing."""
+        with self._lock:
+            if not self._depth:
+                super().commit()  # rows left open by a writer outside any block are not ours to roll back
+                super().execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield
+            except BaseException:
+                if self._depth == 1:
+                    super().rollback()
+                raise
+            else:
+                if self._depth == 1:
+                    super().commit()
+            finally:
+                self._depth -= 1
 
     def execute(self, *a, **k):
         with self._lock:
@@ -36,14 +61,16 @@ class _Conn(sqlite3.Connection):
 
     def commit(self, *a, **k):
         with self._lock:
-            return super().commit(*a, **k)
+            if not self._depth:
+                return super().commit(*a, **k)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS engagements(
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
   scope TEXT NOT NULL DEFAULT '[]',            -- JSON array of scope entries
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  audit_head TEXT NOT NULL DEFAULT ''          -- hash of the newest event, so a cut-off end shows
 );
 CREATE TABLE IF NOT EXISTS hosts(
   id INTEGER PRIMARY KEY,
@@ -156,12 +183,51 @@ CREATE TABLE IF NOT EXISTS persistence(
 """
 
 
+def _private(path: str) -> None:
+    """Make the file readable by its owner only: it lists the client's hosts, accounts and holes.
+    sqlite would create it with the umask (usually world-readable); its journal copies the mode.
+    On Windows the file takes the permissions of its folder."""
+    if os.name == "posix" and path != ":memory:":
+        with contextlib.suppress(OSError):  # a path that cannot be opened is reported by sqlite
+            os.close(os.open(path, os.O_CREAT, 0o600))
+            os.chmod(path, 0o600)
+
+
 def connect(path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, check_same_thread=False, factory=_Conn)
+    _private(path)
+    conn = sqlite3.connect(path, check_same_thread=False, factory=_Conn, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn) -> None:
+    """Bring a file written by an older version up to date."""
+    def missing(table, col):
+        return col not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+    with conn.transaction():
+        if missing("events", "hash"):  # from before the hash chain: chain what is there, and say so
+            for col in ("prev_hash", "hash"):
+                conn.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
+            heads: dict[int, str] = {}
+            counts: dict[int, int] = {}
+            for r in conn.execute("SELECT * FROM events ORDER BY id").fetchall():
+                eid, prev = r["engagement_id"], heads.get(r["engagement_id"], "")
+                heads[eid] = _event_hash(prev, eid, r["kind"], r["message"], r["created_at"])
+                counts[eid] = counts.get(eid, 0) + 1
+                conn.execute("UPDATE events SET prev_hash=?, hash=? WHERE id=?", (prev, heads[eid], r["id"]))
+        else:
+            counts = {}
+        if missing("engagements", "audit_head"):
+            conn.execute("ALTER TABLE engagements ADD COLUMN audit_head TEXT NOT NULL DEFAULT ''")
+            conn.execute("UPDATE engagements SET audit_head = COALESCE((SELECT hash FROM events "
+                         "WHERE engagement_id = engagements.id ORDER BY id DESC LIMIT 1), '')")
+        for eid, n in counts.items():
+            add_event(conn, eid, "INFO", f"database upgraded: the {n} events before this one were written "
+                                         "without a hash and were hashed now")
 
 
 # --- engagements ---------------------------------------------------------
@@ -195,8 +261,9 @@ def _eng(r) -> dict:
 def upsert_host(conn, eid: int, address: str, hostnames: list[str]) -> int:
     r = conn.execute(
         """INSERT INTO hosts(engagement_id, address, hostnames) VALUES (?, ?, ?)
-           ON CONFLICT(engagement_id, address)
-           DO UPDATE SET hostnames = excluded.hostnames
+           ON CONFLICT(engagement_id, address)  -- a scanner that does not know the names must not erase them
+           DO UPDATE SET hostnames = (SELECT json_group_array(value) FROM (
+             SELECT value FROM json_each(hosts.hostnames) UNION SELECT value FROM json_each(excluded.hostnames)))
            RETURNING id""",
         (eid, address, json.dumps(hostnames)),
     ).fetchone()
@@ -207,9 +274,10 @@ def upsert_service(conn, host_id: int, s: dict) -> None:
     conn.execute(
         """INSERT INTO services(host_id, port, proto, service, product, version)
            VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(host_id, port, proto)
-           DO UPDATE SET service=excluded.service, product=excluded.product,
-                         version=excluded.version""",
+           ON CONFLICT(host_id, port, proto)  -- a port sweep has no product or version: keep the known ones
+           DO UPDATE SET service=excluded.service, product=excluded.product, version=excluded.version
+           WHERE excluded.product IS NOT NULL OR excluded.version IS NOT NULL
+              OR (excluded.service IS NOT NULL AND excluded.service IS NOT services.service)""",
         (host_id, s["port"], s["proto"], s.get("service"), s.get("product"), s.get("version")),
     )
 
@@ -225,45 +293,72 @@ def add_finding(conn, eid: int, tool: str, f: dict) -> None:
 
 def add_credential(conn, eid: int, c: dict, tool: str) -> None:
     """Store a VALIDATED credential. Never pass or store the password here."""
-    conn.execute(
-        """INSERT INTO credentials(engagement_id, username, domain, host, protocol, admin, tool)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(engagement_id, username, domain, host, protocol)
-           DO UPDATE SET admin = excluded.admin, tool = excluded.tool""",
-        (eid, c["user"], c.get("domain"), c.get("host"), c.get("protocol"),
-         1 if c.get("admin") else 0, tool),
-    )
+    key = (eid, c["user"], c.get("domain"), c.get("host"), c.get("protocol"))
+    admin = 1 if c.get("admin") else 0
+    if not conn.execute(  # UNIQUE never matches a missing domain, so look for the row first
+            "UPDATE credentials SET admin=?, tool=? WHERE engagement_id=? AND username=? AND domain IS ? "
+            "AND host IS ? AND protocol IS ?", (admin, tool, *key)).rowcount:
+        conn.execute(
+            """INSERT INTO credentials(engagement_id, username, domain, host, protocol, admin, tool)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(engagement_id, username, domain, host, protocol)
+               DO UPDATE SET admin = excluded.admin, tool = excluded.tool""", (*key, admin, tool))
+    # the graph may already be loaded; its names are upper case, so this is an index lookup ("A" follows "@")
+    cred = {"username": c["user"], "domain": c.get("domain"), "protocol": c.get("protocol")}
+    user = _account(cred)[0]
+    _mark_owned(conn, eid, cred, conn.execute(
+        "SELECT id, name FROM graph_nodes WHERE engagement_id=? AND ntype='User' AND name >= ? AND name < ?",
+        (eid, user + "@", user + "A")).fetchall())
 
 
-def _event_payload(eid: int, kind: str, message: str, created_at: str) -> str:
-    return json.dumps([eid, kind, message, created_at], separators=(",", ":"))
+def _event_hash(prev_hash: str, eid: int, kind: str, message: str, created_at: str) -> str:
+    row = json.dumps([eid, kind, message, created_at], separators=(",", ":"))
+    return hashlib.sha256((prev_hash + row).encode()).hexdigest()
 
 
 def add_event(conn, eid: int, kind: str, message: str) -> None:
-    """Append a timeline event, chained: hash = sha256(prev_hash + canonical(row))."""
-    created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    prev = conn.execute("SELECT hash FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 1",
-                        (eid,)).fetchone()
-    prev_hash = (prev["hash"] if prev and prev["hash"] else "")
-    h = hashlib.sha256((prev_hash + _event_payload(eid, kind, message, created_at)).encode()).hexdigest()
-    conn.execute(
-        "INSERT INTO events(engagement_id, kind, message, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
-        (eid, kind, message, created_at, prev_hash, h))
-    conn.commit()
+    """Append a timeline event, chained: hash = sha256(prev_hash + canonical(row)).
+
+    Reading the last hash and adding the next one is one step: two runs that finish together
+    would otherwise both build on the same event, and the log would look tampered with."""
+    with conn.transaction():
+        created_at = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
+        eng = conn.execute("SELECT audit_head FROM engagements WHERE id=?", (eid,)).fetchone()
+        last = conn.execute("SELECT hash FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 1", (eid,)).fetchone()
+        prev_hash = (last["hash"] if last and last["hash"] else "")
+        head = eng["audit_head"] if eng else ""
+        if head and not conn.execute("SELECT 1 FROM events WHERE engagement_id=? AND hash=?", (eid, head)).fetchone():
+            prev_hash = head  # the newest events are gone: do not let a new one paper over the gap
+        h = _event_hash(prev_hash, eid, kind, message, created_at)
+        conn.execute(
+            "INSERT INTO events(engagement_id, kind, message, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
+            (eid, kind, message, created_at, prev_hash, h))
+        conn.execute("UPDATE engagements SET audit_head=? WHERE id=?", (h, eid))
 
 
 def verify_timeline(conn, eid: int) -> dict:
-    """Recompute the hash chain. Detects any inserted/edited/deleted event."""
-    prev_hash = ""
-    rows = conn.execute(
-        "SELECT id, kind, message, created_at, prev_hash, hash FROM events "
-        "WHERE engagement_id=? ORDER BY id", (eid,)).fetchall()
+    """Recompute the hash chain from the stored rows. Finds an event that was edited, inserted,
+    removed (also at the end) or moved. broken_at is the event where the chain stops matching;
+    when the end is missing, that is the last one left.
+
+    The chain holds no secret, so it cannot show that someone with write access to the file
+    rebuilt all of it. Only a head hash kept elsewhere (every report prints it) shows that."""
+    rows = conn.execute(  # one statement, so another process cannot add an event halfway; bytes always load
+        "SELECT g.audit_head, v.id, CAST(v.kind AS BLOB) kind, CAST(v.message AS BLOB) message, "
+        "CAST(v.created_at AS BLOB) created_at, CAST(v.prev_hash AS BLOB) prev_hash, CAST(v.hash AS BLOB) hash "
+        "FROM engagements g LEFT JOIN events v ON v.engagement_id = g.id WHERE g.id=? ORDER BY v.id", (eid,)).fetchall()
+    head = rows[0]["audit_head"] if rows else ""
+    rows = [r for r in rows if r["id"] is not None]
+    prev_hash, seen = "", not head
     for r in rows:
-        expect = hashlib.sha256(
-            (prev_hash + _event_payload(eid, r["kind"], r["message"], r["created_at"])).encode()).hexdigest()
-        if (r["prev_hash"] or "") != prev_hash or r["hash"] != expect:
+        kind, message, created_at, prev, h = ((r[c] or b"").decode("utf-8", "replace") for c in
+                                              ("kind", "message", "created_at", "prev_hash", "hash"))
+        if prev != prev_hash or h != _event_hash(prev_hash, eid, kind, message, created_at):
             return {"ok": False, "length": len(rows), "broken_at": r["id"], "head": None}
-        prev_hash = r["hash"]
+        prev_hash = h
+        seen = seen or h == head
+    if not seen:
+        return {"ok": False, "length": len(rows), "broken_at": rows[-1]["id"] if rows else 0, "head": None}
     return {"ok": True, "length": len(rows), "broken_at": None, "head": prev_hash}
 
 
@@ -289,19 +384,52 @@ def add_graph_edge(conn, eid: int, src: str, dst: str, etype: str) -> None:
     )
 
 
+# Accounts every Windows machine has locally. Without a domain they prove nothing about the domain's own.
+_LOCAL_ACCOUNTS = {"ADMINISTRATOR", "GUEST", "DEFAULTACCOUNT", "WDAGUTILITYACCOUNT"}
+
+
+def _account(cred) -> tuple[str, str]:
+    """(USER, DOMAIN) of a credential; kerbrute writes user@domain."""
+    user, _, upn = (cred["username"] or "").upper().partition("@")
+    return user, (cred["domain"] or upn).upper()
+
+
+def _mark_owned(conn, eid: int, cred, nodes) -> None:
+    """Mark the graph users this credential opens. nodes: the User nodes with that account name.
+
+    The name alone is not enough: ADMINISTRATOR@A.TEST is not ADMINISTRATOR@B.TEST, and neither
+    is a local administrator. A short or missing domain that fits no node is accepted only when
+    it cannot be a machine's own account. A captured NetNTLM exchange opens nothing by itself."""
+    if cred["protocol"] == "netntlm":
+        return
+    user, dom = _account(cred)
+
+    def fits(n):
+        d = n["name"].upper().partition("@")[2]
+        return dom in (d, d.split(".")[0])
+
+    owned = [n for n in nodes if fits(n)]
+    if not owned and "." not in dom and user not in _LOCAL_ACCOUNTS and not (dom and conn.execute(
+            "SELECT 1 FROM graph_nodes WHERE engagement_id=? AND ntype='Computer' AND name >= ? AND name < ?",
+            (eid, dom + ".", dom + "/")).fetchone()):
+        owned = nodes
+    conn.executemany("UPDATE graph_nodes SET owned=1 WHERE id=?", [(n["id"],) for n in owned])
+
+
 def link_owned_from_creds(conn, eid: int) -> None:
     """Mark graph User nodes as owned when a validated credential matches them.
 
     This is the cross-phase link: creds proven in Foothold become attack-path
     start points in the AD graph.
     """
-    for r in conn.execute("SELECT DISTINCT username, domain FROM credentials WHERE engagement_id=?", (eid,)):
-        user = (r["username"] or "").upper()
-        full = f"{user}@{(r['domain'] or '').upper()}"
-        conn.execute(
-            "UPDATE graph_nodes SET owned=1 WHERE engagement_id=? AND ntype='User' "
-            "AND (upper(name)=? OR upper(name) LIKE ?)",
-            (eid, full, user + "@%"))
+    with conn.transaction():
+        conn.execute("UPDATE graph_nodes SET owned=0 WHERE engagement_id=? AND owned=1", (eid,))
+        users: dict[str, list] = {}
+        for n in conn.execute("SELECT id, name FROM graph_nodes WHERE engagement_id=? AND ntype='User'", (eid,)):
+            users.setdefault(n["name"].upper().partition("@")[0], []).append(n)
+        for c in conn.execute("SELECT DISTINCT username, domain, protocol FROM credentials WHERE engagement_id=?",
+                              (eid,)).fetchall():
+            _mark_owned(conn, eid, c, users.get(_account(c)[0], []))
 
 
 def get_graph_counts(conn, eid: int) -> dict:
@@ -336,21 +464,21 @@ def get_graph(conn, eid: int) -> dict:
 
 def add_persistence(conn, eid: int, host: str | None, mechanism: str,
                     identifier: str | None, notes: str | None) -> int:
-    cur = conn.execute(
-        "INSERT INTO persistence(engagement_id, host, mechanism, identifier, notes) "
-        "VALUES (?, ?, ?, ?, ?)", (eid, host, mechanism, identifier, notes))
-    add_event(conn, eid, "INFO", f"persistence logged: {mechanism} on {host or 'n/a'} — PLANTED (needs cleanup)")
-    conn.commit()
+    with conn.transaction():
+        cur = conn.execute(
+            "INSERT INTO persistence(engagement_id, host, mechanism, identifier, notes) "
+            "VALUES (?, ?, ?, ?, ?)", (eid, host, mechanism, identifier, notes))
+        add_event(conn, eid, "INFO", f"persistence logged: {mechanism} on {host or 'n/a'} — PLANTED (needs cleanup)")
     return cur.lastrowid
 
 
 def mark_persistence_removed(conn, eid: int, pid: int) -> bool:
-    cur = conn.execute(
-        "UPDATE persistence SET status='REMOVED', removed_at=datetime('now') "
-        "WHERE id=? AND engagement_id=? AND status='PLANTED'", (pid, eid))
-    if cur.rowcount:
-        add_event(conn, eid, "INFO", f"persistence #{pid} marked REMOVED")
-        conn.commit()
+    with conn.transaction():
+        cur = conn.execute(
+            "UPDATE persistence SET status='REMOVED', removed_at=datetime('now') "
+            "WHERE id=? AND engagement_id=? AND status='PLANTED'", (pid, eid))
+        if cur.rowcount:
+            add_event(conn, eid, "INFO", f"persistence #{pid} marked REMOVED")
     return bool(cur.rowcount)
 
 
@@ -431,12 +559,15 @@ def get_services(conn, eid: int) -> list[dict]:
 
 
 def add_vulnerability(conn, eid: int, v: dict) -> None:
-    conn.execute(
-        """INSERT INTO vulnerabilities(engagement_id, cve, cvss, title, host, service)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(engagement_id, cve, host)
-           DO UPDATE SET cvss=excluded.cvss, title=excluded.title, service=excluded.service""",
-        (eid, v["cve"], v.get("cvss"), v.get("title"), v.get("host"), v.get("service")))
+    """Store a CVE match. A second source without a score or title keeps the first one's."""
+    new = (v.get("cvss"), v.get("title"), v.get("service"))
+    if not conn.execute(  # UNIQUE never matches a missing host, so look for the row first
+            "UPDATE vulnerabilities SET cvss=COALESCE(?, cvss), title=COALESCE(?, title), service=COALESCE(?, service) "
+            "WHERE engagement_id=? AND cve=? AND host IS ?", (*new, eid, v["cve"], v.get("host"))).rowcount:
+        conn.execute(
+            """INSERT INTO vulnerabilities(cvss, title, service, engagement_id, cve, host)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(engagement_id, cve, host) DO NOTHING""", (*new, eid, v["cve"], v.get("host")))
 
 
 def add_loot(conn, eid: int, name: str, host: str | None, kind: str | None,

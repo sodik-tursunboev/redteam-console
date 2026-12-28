@@ -15,8 +15,8 @@ _FINDING = [
     ("dcsync", ("Credential Access", "T1003.006", "OS Credential Dumping: DCSync")),
     ("null session", ("Discovery", "T1135", "Network Share Discovery")),
     ("smb share", ("Collection", "T1039", "Data from Network Shared Drive")),
-    ("snmp community", ("Credential Access", "T1552.001", "Unsecured Credentials")),
-    ("valid credential", ("Lateral Movement", "T1078", "Valid Accounts")),
+    ("snmp community", ("Collection", "T1602.001", "Data from Configuration Repository: SNMP (MIB Dump)")),
+    ("valid credential", ("Initial Access", "T1078", "Valid Accounts")),
     ("adcs", ("Credential Access", "T1649", "Steal or Forge Authentication Certificates")),
     ("rbcd", ("Privilege Escalation", "T1098", "Account Manipulation")),
     ("cracked offline", ("Credential Access", "T1110.002", "Brute Force: Password Cracking")),
@@ -43,6 +43,17 @@ _CRED_TOOL = {
 }
 
 
+# word in the operator's label for what was placed -> technique; an unknown label claims none
+_PERSISTENCE = [
+    (("task", "cron", "timer"), ("Persistence", "T1053", "Scheduled Task/Job")),
+    (("web shell", "webshell"), ("Persistence", "T1505.003", "Server Software Component: Web Shell")),
+    (("ssh key", "authorized_keys"), ("Persistence", "T1098.004", "Account Manipulation: SSH Authorized Keys")),
+    (("run key", "registry", "startup"), ("Persistence", "T1547.001", "Registry Run Keys / Startup Folder")),
+    (("service",), ("Persistence", "T1543", "Create or Modify System Process")),
+    (("account", "user"), ("Persistence", "T1136", "Create Account")),
+]
+
+
 def observed(workspace: dict, edges, persistence: dict | None = None) -> list[dict]:
     """Return observed techniques: [{tactic, id, name, count}], sorted by id."""
     hits: dict[str, dict] = {}
@@ -64,15 +75,15 @@ def observed(workspace: dict, edges, persistence: dict | None = None) -> list[di
         if tech:
             bump(tech)
 
-    if any((loot.get("kind") == "screenshot") for loot in workspace.get("loot", [])):
-        bump(("Collection", "T1113", "Screen Capture"))
-
     for _src, _dst, etype in (edges or []):
         tech = _EDGE.get(etype)
         if tech:
             bump(tech)
 
-    for _ in (persistence or {}).get("items", []):
-        bump(("Persistence", "T1053", "Scheduled Task/Job"))
+    for item in (persistence or {}).get("items", []):
+        label = (item.get("mechanism") or "").lower()
+        tech = next((t for words, t in _PERSISTENCE if any(w in label for w in words)), None)
+        if tech:
+            bump(tech)
 
     return sorted(hits.values(), key=lambda h: h["id"])
