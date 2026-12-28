@@ -27,7 +27,8 @@ Heavier labs have their own compose files — clone and run them alongside:
 
 ## Live workflow with the console
 
-1. Start the console (`cd backend && uvicorn app:app`) and the lab (above).
+1. Start the lab (above) and the console on another port, because vulnapi uses 8000:
+   `cd backend && uvicorn app:app --port 8099`.
 2. Create an engagement; scope it to the lab, e.g. `127.0.0.1`, `localhost`, `*.localhost`.
 3. **Untick "sample"** and run tools against the lab hosts — e.g. `httpx` / `ffuf`
    / `nuclei` on `http://localhost:3000`, `nikto` on `localhost:8080`.
@@ -35,7 +36,7 @@ Heavier labs have their own compose files — clone and run them alongside:
    change target state, so the console gates them.
 5. Import the vulnapi's live spec: fetch `http://localhost:8000/openapi.json` and
    paste it into **Import OpenAPI** (or POST it to `/api/engagements/<id>/ingest`
-   with `{"kind":"openapi","json":"<spec>"}`) → its endpoints appear.
+   with `{"kind":"openapi","content":"<spec>"}`) → its endpoints appear.
 
 ## The bundled vulnapi (`vulnapi/`)
 
