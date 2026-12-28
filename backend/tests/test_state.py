@@ -152,10 +152,31 @@ def check_old_files():
             conn.close()
 
 
+def check_file_mode():
+    if os.name != "posix":
+        return
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "w.db")
+        old = os.umask(0o022)
+        try:
+            conn, eid = _new(path=path)
+            assert os.stat(path).st_mode & 0o777 == 0o600
+            conn.close()
+            os.chmod(path, 0o644)                                    # a file made by an older version
+            conn = db.connect(path)
+            assert os.stat(path).st_mode & 0o777 == 0o600
+            conn.execute("DELETE FROM loot")                         # opens the journal
+            assert all(os.stat(os.path.join(d, f)).st_mode & 0o077 == 0 for f in os.listdir(d)), os.listdir(d)
+            conn.close()
+        finally:
+            os.umask(old)
+
+
 if __name__ == "__main__":
     check_chain_race()
     check_transaction()
     check_failed_import()
     check_tampering()
     check_old_files()
+    check_file_mode()
     print("test_state: all passed")

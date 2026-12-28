@@ -10,6 +10,7 @@ import contextlib
 import datetime
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 
@@ -182,7 +183,18 @@ CREATE TABLE IF NOT EXISTS persistence(
 """
 
 
+def _private(path: str) -> None:
+    """Make the file readable by its owner only: it lists the client's hosts, accounts and holes.
+    sqlite would create it with the umask (usually world-readable); its journal copies the mode.
+    On Windows the file takes the permissions of its folder."""
+    if os.name == "posix" and path != ":memory:":
+        with contextlib.suppress(OSError):  # a path that cannot be opened is reported by sqlite
+            os.close(os.open(path, os.O_CREAT, 0o600))
+            os.chmod(path, 0o600)
+
+
 def connect(path: str) -> sqlite3.Connection:
+    _private(path)
     conn = sqlite3.connect(path, check_same_thread=False, factory=_Conn, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
