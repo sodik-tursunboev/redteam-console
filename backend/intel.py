@@ -373,7 +373,13 @@ def _edge_attack(edge_types) -> dict:
         return {"id": "T1649", "name": "Steal or Forge Authentication Certificates"}
     if "AllowedToAct" in e:
         return {"id": "T1098", "name": "Account Manipulation (RBCD)"}
-    return {"id": "T1210", "name": "Exploitation of Remote Services"}
+    if e - {"MemberOf", "HasSession", "AdminTo"}:   # some control over another object
+        return {"id": "T1098", "name": "Account Manipulation"}
+    if "HasSession" in e:
+        return {"id": "T1550", "name": "Use Alternate Authentication Material"}
+    if "AdminTo" in e:
+        return {"id": "T1021", "name": "Remote Services"}
+    return {"id": "T1078", "name": "Valid Accounts"}
 
 
 def _host_risk(hosts, findings_on, creds_on, vulns_on, paths) -> list[dict]:

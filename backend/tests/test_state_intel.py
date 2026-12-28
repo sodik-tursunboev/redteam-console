@@ -8,8 +8,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(HERE)
 sys.path.insert(0, BACKEND)
+import attack_map  # noqa: E402
 import attackpaths  # noqa: E402
 import intel  # noqa: E402
+import vulnmap  # noqa: E402
 
 
 def _host(address, *ports, names=()):
@@ -115,6 +117,39 @@ def check_paths():
             assert len(hops) == p["length"] and set(hops) <= set(edges), p
 
 
+def check_versions():
+    """Versions are compared as numbers and over the affected range, in the form nmap prints them."""
+    for product, version, want in (
+            ("OpenSSH", "8.9p1", 1), ("OpenSSH", "8.9p1 Ubuntu 3ubuntu0.1", 1), ("OpenSSH", "9.7p1", 1),
+            ("OpenSSH", "8.5p1", 1), ("OpenSSH", "8.4p1 Debian 5", 0), ("OpenSSH", "9.8p1", 0), ("OpenSSH", "10.0p2", 0),
+            ("OpenSSH", "for_Windows_8.6", 0), ("nginx", "1.18.0", 1), ("nginx", "1.9.15", 1), ("nginx", "1.20.0", 1),
+            ("nginx", "1.20.1", 0), ("nginx", "1.27.3", 0), ("nginx", "0.6.17", 0), ("Exim smtpd", "4.91", 1),
+            ("Exim smtpd", "4.92.3", 0), ("Exim smtpd", "4.9", 0), ("Apache httpd", "2.4.49", 1),
+            ("Apache httpd", "2.4.49 ((Unix))", 1), ("Apache httpd", "2.4.490", 0), ("Apache httpd", "2.4.4", 0),
+            ("vsftpd", "2.3.4", 1), ("vsftpd", "2.3.5", 0), ("ProFTPD", "1.3.5", 1), ("ProFTPD", "1.3.5a", 0),
+            ("nginx", None, 0), ("nginx", "", 0), (None, "8.9p1", 0), ("OpenSSH", "9" * 5000, 0)):
+        got = vulnmap.correlate([{"host": "h", "port": 1, "proto": "tcp", "product": product, "version": version}])
+        assert len(got) == want, (product, version, got)
+        assert not got or ("may be patched" in got[0]["title"]) is (" " in version), got
+
+
+def check_attack_ids():
+    """The technique names in a client report have to mean what happened."""
+    ids = lambda **ws: {t["id"]: (t["tactic"], t["name"]) for t in attack_map.observed(ws.pop("ws", {}), [], ws)}
+    got = ids(ws={"findings": [{"name": "valid credential: a\\b"}, {"name": "SNMP community 'public' accepted"}],
+                  "loot": [{"kind": "screenshot"}]})                   # gowitness: a web page, not a victim's desktop
+    assert got == {"T1078": ("Initial Access", "Valid Accounts"),
+                   "T1602.001": ("Collection", "Data from Configuration Repository: SNMP (MIB Dump)")}, got
+    for label, want in (("Scheduled task", "T1053"), ("cron job", "T1053"), ("web shell", "T1505.003"), ("SSH key", "T1098.004"),
+                        ("local user account", "T1136"), ("Windows service", "T1543"), ("registry run key", "T1547.001"),
+                        ("something else", None), (None, None)):
+        assert list(ids(items=[{"mechanism": label}])) == ([want] if want else []), label
+    for path, want in ((["MemberOf", "DCSync"], "T1003.006"), (["ADCS-ESC4"], "T1649"), (["AllowedToAct"], "T1098"),
+                       (["MemberOf", "GenericAll"], "T1098"), (["ForceChangePassword"], "T1098"),
+                       (["AdminTo", "HasSession"], "T1550"), (["MemberOf", "AdminTo"], "T1021"), (["MemberOf"], "T1078")):
+        assert intel._edge_attack(path)["id"] == want, path
+
+
 def check_speed():
     """A big engagement must not freeze the console: this runs on every refresh."""
     hosts = [_host(f"10.0.{i // 250}.{i % 250}", 22, 80, 445, names=[f"h{i}.acme.test"]) for i in range(1000)]
@@ -144,5 +179,7 @@ if __name__ == "__main__":
     check_scope()
     check_host_match()
     check_paths()
+    check_versions()
+    check_attack_ids()
     check_speed()
     print("test_state_intel: all passed")
