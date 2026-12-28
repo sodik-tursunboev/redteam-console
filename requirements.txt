@@ -1,2 +1,6 @@
-fastapi
+fastapi>=0.133
 uvicorn
+# Used by the two above. These are the first releases without known advisories, e.g. CVE-2026-48818:
+# on Windows, a request to /web could make older versions of starlette log in to a foreign file server.
+starlette>=1.3.1
+h11>=0.16.0
