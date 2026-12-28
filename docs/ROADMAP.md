@@ -100,7 +100,7 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 
 | Tool | What it is | Style | Produces | Risk | Status |
 |---|---|---|---|---|---|
-| netexec | credential validation (SMB/WinRM/SSH/LDAP/MSSQL) | wrap | credentials | WRITE | ✅ |
+| netexec | credential validation (SMB/WinRM/SSH/LDAP/MSSQL) | wrap | credentials | WRITE (no approval step yet) | ✅ |
 | kerbrute | AD password spray | wrap | credentials | WRITE (approval) | ✅ |
 | impacket GetUserSPNs | Kerberoast (request tickets) | wrap | roastable findings | READ | ✅ |
 | impacket GetNPUsers | AS-REP roast | wrap | roastable findings | READ | ✅ |
@@ -210,6 +210,6 @@ Each wave is a coherent, demoable increment. Rough size: S/M/L.
 
 ## Current status snapshot (2026-12-04)
 
-Built & tested (20 test files green): Waves A–J. Recon · enumeration (incl. ssh-audit) · web app · vuln management (correlator, Nessus, Trivy, grype) · foothold/creds (identity only) · AD graph + attack paths · post-exploitation (document-only ingests) · persistence cleanup register (overdue flag) · loot with sha256 · ATT&CK coverage · tamper-evident timeline · HTML/JSON/CSV report. Scope gate supports `!exclusions`.
+Built & tested: Waves A–J. Recon · enumeration (incl. ssh-audit) · web app · vuln management (correlator, Nessus, Trivy, grype) · foothold/creds (identity only) · AD graph + attack paths · post-exploitation (document-only ingests) · persistence cleanup register (overdue flag) · loot with sha256 · ATT&CK coverage · tamper-evident timeline · HTML/JSON/CSV report. Scope gate supports `!exclusions`.
 
 **Next up (biggest remaining value):** PDF/DOCX report export · RBAC / multi-user · background scan queue · BloodHound CE API · certipy ESC2/4/8 · nmap NSE/vuln scripts · React migration with graph filters.
