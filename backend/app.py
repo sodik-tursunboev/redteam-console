@@ -22,6 +22,7 @@ import credimport
 import aipentester
 import db
 import intel
+import parsers
 import postex
 import report
 import runner
@@ -242,7 +243,11 @@ def ingest_ad(eid: int, body: IngestReq):
         text = body.content
     else:
         raise HTTPException(400, "provide source='sample' or content=<export>")
-    return _INGEST[body.kind](conn, eid, text)
+    try:
+        return _INGEST[body.kind](conn, eid, text)
+    except parsers.BadOutput as exc:  # not "0 findings": the operator would believe it
+        db.add_event(conn, eid, "INFO", f"{body.kind} import failed: {exc}")
+        raise HTTPException(400, f"nothing imported. {exc}")
 
 
 @app.get("/api/engagements/{eid}/graph")

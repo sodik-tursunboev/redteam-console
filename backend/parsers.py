@@ -5,20 +5,170 @@ against the saved fixtures in samples/ (see tests/test_parsers.py).
 """
 from __future__ import annotations
 
+import codecs
+import functools
 import json
 import re
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
 
 
-def parse_nmap_xml(data: str | bytes) -> list[dict]:
+class BadOutput(ValueError):
+    """This is not what the tool prints when it worked. It must never look like "nothing found"."""
+
+
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")   # colours
+# control characters, half characters that SQLite refuses, and marks that reverse the text after them
+_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
+_MAX_FIELD = 4000                               # characters; a target decides how long its banner is
+_NESTED = {"hostnames", "services", "params", "props", "nodes", "edges", "findings"}
+_NUMBERS = {"port", "cvss"}
+_SHAPE_ERRORS = (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError, ET.ParseError)
+
+
+def _decode(data: str | bytes) -> str:
+    """Tool output as text without colours or a byte order mark. PowerShell's ">" writes UTF-16."""
+    if isinstance(data, bytes):
+        utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        data = data.decode("utf-16" if utf16 else "utf-8", "replace")
+    return _ANSI.sub("", data.removeprefix("\ufeff"))
+
+
+def _lines(text: str) -> list[str]:
+    """Lines as the tool printed them. splitlines() also breaks at characters such as U+0085, so a
+    target could cut its own result in two or start a line of its own."""
+    return [line.removesuffix("\r") for line in text.split("\n")]
+
+
+def _clean(value):
+    """Parsed values that are safe to store: plain text, short enough, of the type the columns expect."""
+    if isinstance(value, str):
+        value = _UNSAFE.sub("\ufffd", value)
+        return value if len(value) <= _MAX_FIELD else value[:_MAX_FIELD] + " … (cut)"
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for k, v in value.items():
+        if isinstance(v, (dict, list)) and k not in _NESTED:
+            raise BadOutput(f"unexpected kind of value for {k}")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and k not in _NUMBERS:
+            v = str(v)
+        out[k] = _clean(v)
+    if "severity" in out and out["severity"] not in _SEV_ORDER:
+        out["severity"] = "unknown"
+    return out
+
+
+def _parser(tool: str, may_be_empty: bool = False):
+    """Every parser goes through this: decoded text in, safe values out, and BadOutput for text that
+    is not this tool's output. may_be_empty: the tool prints nothing when it finds nothing."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(data: str | bytes):
+            text = _decode(data)
+            try:
+                if not text.strip():
+                    if may_be_empty:
+                        return []
+                    raise BadOutput("the tool printed nothing")
+                return _clean(fn(text))
+            except BadOutput:
+                raise
+            except _SHAPE_ERRORS as exc:
+                raise BadOutput(f"not readable as {tool} output ({type(exc).__name__})") from exc
+        return run
+    return wrap
+
+
+def _has(o, keys) -> dict:
+    """The JSON object, if it has at least one of these keys. Another tool's file has not."""
+    if not isinstance(o, dict) or not any(k in o for k in keys):
+        raise BadOutput("this is JSON of another kind")
+    return o
+
+
+def _object(text: str, *keys: str) -> dict:
+    return _has(json.loads(text), keys)
+
+
+def _array(text: str, *keys: str) -> list[dict]:
+    a = json.loads(text)
+    if not isinstance(a, list) or not all(isinstance(r, dict) for r in a):
+        raise BadOutput("this is JSON of another kind")
+    if a:
+        _has(a[0], keys)
+    return a
+
+
+def _each_line(text: str, keys: tuple, build) -> tuple[list[dict], int]:
+    """JSON Lines -> (records, number of lines that could not be read). build() returns None to skip one."""
+    out, read, bad = [], 0, 0
+    for line in _lines(text):
+        if not line.strip():
+            continue
+        try:
+            rec = _clean(build(_has(json.loads(line), keys)))
+            read += 1
+        except _SHAPE_ERRORS:
+            bad += 1
+            continue
+        if rec:
+            out.append(rec)
+    if bad and not read:
+        raise BadOutput("no line of it can be read")
+    return out, bad
+
+
+def _json_findings(tool: str, text: str, keys: tuple, build) -> list[dict]:
+    """JSON Lines -> findings. Unreadable lines become a finding too, so that nothing is lost quietly."""
+    out, bad = _each_line(text, keys, build)
+    if bad:
+        out.append({"name": f"{bad} line(s) of {tool} output could not be read", "severity": "info",
+                    "host": None, "matched_at": "these results are incomplete", "template": None})
+    return out
+
+
+def _host_of(url) -> str | None:
+    """The host in a URL, or None. urlparse raises on a broken IPv6 address."""
+    try:
+        return urlparse(url).hostname
+    except ValueError:
+        return None
+
+
+def _port(value) -> int:
+    port = int(value)
+    if not 0 <= port <= 65535:
+        raise BadOutput("impossible port number")
+    return port
+
+
+def _xml(text: str, root_tag: str) -> ET.Element:
+    """Parse XML with this root. No tool here defines entities, so a file that does is refused: they
+    can expand to gigabytes. ElementTree does not load external ones."""
+    if "<!ENTITY" in text:
+        raise BadOutput("the XML defines entities")
+    root = ET.fromstring(text)
+    if root.tag != root_tag:
+        raise BadOutput(f"this is XML of another kind: <{str(root.tag)[:40]}>")
+    return root
+
+
+@_parser("nmap")
+def parse_nmap_xml(data: str) -> list[dict]:
     """nmap -oX output -> [{address, hostnames, services:[{port,proto,service,product,version}]}].
 
     Skips hosts that are down and ports that aren't open.
-    # ponytail: stdlib ElementTree is fine for nmap's OWN output; if we ever
-    #           parse XML from a third party, switch to defusedxml.
     """
-    root = ET.fromstring(data)
+    root = _xml(data, "nmaprun")
+    end = root.find("runstats/finished")
+    if end is not None and end.get("exit") == "error":
+        raise BadOutput("the scan ended with an error")
+    total = root.find("runstats/hosts")
+    if total is not None and total.get("total") == "0":   # e.g. the name did not resolve
+        raise BadOutput("it scanned no host")
     hosts: list[dict] = []
 
     for h in root.findall("host"):
@@ -43,7 +193,7 @@ def parse_nmap_xml(data: str | bytes) -> list[dict]:
                 continue
             svc = p.find("service")
             services.append({
-                "port": int(p.get("portid")),
+                "port": _port(p.get("portid")),
                 "proto": p.get("protocol") or "tcp",
                 "service": svc.get("name") if svc is not None else None,
                 "product": svc.get("product") if svc is not None else None,
@@ -58,44 +208,36 @@ def parse_nmap_xml(data: str | bytes) -> list[dict]:
 _SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "unknown": 5}
 
 
+@_parser("nuclei", may_be_empty=True)
 def parse_nuclei_jsonl(data: str) -> list[dict]:
     """nuclei -jsonl output (one JSON object per line) -> finding dicts.
 
-    Tolerant: a malformed line is skipped, not fatal. Sorted most severe first.
+    Tolerant: a malformed line is counted, not fatal. Sorted most severe first.
     """
-    out: list[dict] = []
-    for line in data.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            o = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    def build(o):
         info = o.get("info") or {}
-        out.append({
+        return {
             "template": o.get("template-id") or o.get("templateID"),
             "name": info.get("name"),
             "severity": (info.get("severity") or "unknown").lower(),
             "host": o.get("host"),
             "matched_at": o.get("matched-at") or o.get("matched_at"),
-        })
+        }
+
+    out = _json_findings("nuclei", data, ("template-id", "templateID"), build)
     out.sort(key=lambda f: _SEV_ORDER.get(f["severity"], 9))
     return out
 
 
+@_parser("ffuf")
 def parse_ffuf_json(data: str) -> list[dict]:
     """ffuf -of json output -> finding dicts (one per discovered path).
 
     Content discovery isn't a vuln by itself, so everything is low/info: a
     reachable 2xx/3xx is marked 'low' (worth a look), the rest 'info'.
     """
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     out: list[dict] = []
-    for r in o.get("results", []):
+    for r in _object(data, "results")["results"] or []:
         status = r.get("status")
         path = (r.get("input") or {}).get("FUZZ") or r.get("url", "")
         out.append({
@@ -112,6 +254,7 @@ def parse_ffuf_json(data: str) -> list[dict]:
 _NXC_CRED = re.compile(r"\[\+\]\s+(?:(?P<domain>[^\\/\s:]+)[\\/])?(?P<user>[^:\s]+):")
 
 
+@_parser("NetExec", may_be_empty=True)
 def parse_netexec(data: str) -> list[dict]:
     """NetExec/CrackMapExec output -> VALIDATED credential dicts.
 
@@ -120,7 +263,7 @@ def parse_netexec(data: str) -> list[dict]:
     the secret itself. Admin access is flagged from the "(Pwn3d!)" marker.
     """
     out: list[dict] = []
-    for line in data.splitlines():
+    for line in _lines(data):
         if "[+]" not in line:
             continue
         parts = line.split()
@@ -151,6 +294,7 @@ def _hv_by_name(name: str) -> bool:
     return any(h in n for h in _HV_NAMES)
 
 
+@_parser("SharpHound")
 def parse_sharphound(data: str) -> dict:
     """SharpHound/BloodHound JSON -> {"nodes": [...], "edges": [...]}.
 
@@ -161,16 +305,12 @@ def parse_sharphound(data: str) -> dict:
     # ponytail: a documented subset of the schema — enough for attack-path
     #           reasoning; add edge kinds as needed for a specific collector.
     """
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return {"nodes": [], "edges": []}
-
+    o = _object(data, "data", *_SH_TYPES)
     buckets = []  # (ntype, [objects])
-    if isinstance(o, dict) and "data" in o and "meta" in o:
+    if "data" in o and "meta" in o:
         t = (o.get("meta") or {}).get("type", "")
         buckets.append((_SH_TYPES.get(t, (t or "node").capitalize()), o.get("data") or []))
-    elif isinstance(o, dict):
+    else:
         for key, ntype in _SH_TYPES.items():
             sub = o.get(key)
             if isinstance(sub, dict) and "data" in sub:
@@ -259,6 +399,7 @@ def _principal_to_name(p: str) -> str:
     return p.upper()
 
 
+@_parser("certipy")
 def parse_certipy(data: str) -> dict:
     """certipy 'find' JSON -> {"edges": [...], "findings": [...]} for ADCS ESC abuse.
 
@@ -268,10 +409,7 @@ def parse_certipy(data: str) -> dict:
     # ponytail: ESC -> Domain Admins is a modeling shortcut; a full model would
     #           route via the CA and the specific template. Enough for path reasoning.
     """
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return {"edges": [], "findings": []}
+    o = _object(data, "Certificate Templates", "certificate_templates")
     templates = o.get("Certificate Templates") or o.get("certificate_templates") or []
     edges, findings = [], []
     for tmpl in templates:
@@ -293,14 +431,11 @@ def parse_certipy(data: str) -> dict:
 
 # --- Wave B: recon tools ------------------------------------------------
 
+@_parser("masscan", may_be_empty=True)
 def parse_masscan(data: str) -> list[dict]:
     """masscan -oJ output -> host dicts (open ports only, no service detail)."""
-    try:
-        arr = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     by_ip: dict[str, dict] = {}
-    for rec in arr if isinstance(arr, list) else []:
+    for rec in _array(data, "ip"):
         ip = rec.get("ip")
         if not ip:
             continue
@@ -308,42 +443,35 @@ def parse_masscan(data: str) -> list[dict]:
         for p in rec.get("ports", []):
             if p.get("status", "open") != "open":
                 continue
-            h["services"].append({"port": int(p["port"]), "proto": p.get("proto", "tcp"),
+            h["services"].append({"port": _port(p["port"]), "proto": p.get("proto", "tcp"),
                                   "service": None, "product": None, "version": None})
     return list(by_ip.values())
 
 
+@_parser("httpx", may_be_empty=True)
 def parse_httpx(data: str) -> list[dict]:
     """httpx -json output (JSONL) -> findings: live web endpoints + tech."""
-    out = []
-    for line in data.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            o = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    def build(o):
         tech = o.get("tech") or o.get("technologies") or []
         detail = " · ".join(x for x in [f"[{o.get('status_code')}]", o.get("title"), o.get("webserver")] if x)
-        out.append({"name": o.get("url") or o.get("input"), "severity": "info",
-                    "host": o.get("host") or o.get("input"),
-                    "matched_at": detail, "template": ", ".join(tech) if tech else (o.get("webserver") or "")})
-    return out
+        return {"name": o.get("url") or o.get("input"), "severity": "info",
+                "host": o.get("host") or o.get("input"),
+                "matched_at": detail, "template": ", ".join(tech) if tech else (o.get("webserver") or "")}
+
+    return _json_findings("httpx", data, ("url", "input"), build)
 
 
 _WW_META = {"HTTPServer", "Title", "IP", "Country", "PoweredBy", "X-Powered-By",
             "HTML5", "Script", "UncommonHeaders", "Email", "Cookies"}
 
 
+@_parser("whatweb")
 def parse_whatweb(data: str) -> list[dict]:
     """whatweb --log-json output -> findings: detected technologies per target."""
-    try:
-        arr = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     out = []
-    for rec in arr if isinstance(arr, list) else []:
+    for rec in _array(data, "target"):
+        if not rec:   # some versions end the list with an empty object
+            continue
         plugins = rec.get("plugins") or {}
         tech = [k for k in plugins if k not in _WW_META]
 
@@ -357,41 +485,43 @@ def parse_whatweb(data: str) -> list[dict]:
     return out
 
 
+_DNS_NAME = re.compile(r"\s*((?:\*\.)?[\w-]+(?:\.[\w-]+)+)\.?\s*$")
+
+
+@_parser("subfinder", may_be_empty=True)
 def parse_subfinder(data: str) -> list[dict]:
     """subfinder output (one subdomain per line) -> host dicts (no services yet)."""
-    return [{"address": line.strip(), "hostnames": [], "services": []}
-            for line in data.splitlines() if line.strip()]
+    names = [m[1] for m in map(_DNS_NAME.match, _lines(data)) if m]
+    if not names:
+        raise BadOutput("no line of it is a host name")
+    return [{"address": n, "hostnames": [], "services": []} for n in dict.fromkeys(names)]
 
 
+@_parser("dnsx", may_be_empty=True)
 def parse_dnsx(data: str) -> list[dict]:
     """dnsx -json output (JSONL) -> host dicts keyed by resolved IP, names attached."""
     by_ip: dict[str, dict] = {}
-    for line in data.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            o = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+
+    def build(o):
         host = o.get("host")
         for ip in (o.get("a") or []):
             h = by_ip.setdefault(ip, {"address": ip, "hostnames": [], "services": []})
             if host and host not in h["hostnames"]:
                 h["hostnames"].append(host)
+
+    _, bad = _each_line(data, ("host",), build)
+    if bad:
+        raise BadOutput(f"{bad} line(s) of it cannot be read")
     return list(by_ip.values())
 
 
+@_parser("gowitness")
 def parse_gowitness(data: str) -> list[dict]:
     """gowitness JSON -> loot items (one screenshot each)."""
-    try:
-        arr = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     out = []
-    for rec in arr if isinstance(arr, list) else []:
+    for rec in _array(data, "url"):
         url = rec.get("url") or rec.get("final_url") or ""
-        host = urlparse(url).hostname if "://" in url else url
+        host = _host_of(url) if "://" in url else url
         out.append({"name": rec.get("filename") or url, "host": host,
                     "kind": "screenshot", "notes": rec.get("title")})
     return out
@@ -403,15 +533,13 @@ _NIKTO_INTERESTING = ("admin", "backup", "config", ".git", "traversal",
                       "injection", "default", "upload", "phpinfo", "shell")
 
 
+@_parser("nikto")
 def parse_nikto(data: str) -> list[dict]:
     """nikto -Format json output -> findings."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "vulnerabilities")
     host = o.get("host")
     out = []
-    for v in o.get("vulnerabilities", []):
+    for v in o["vulnerabilities"] or []:
         msg = v.get("msg") or ""
         sev = "medium" if any(w in msg.lower() for w in _NIKTO_INTERESTING) else "info"
         out.append({"name": msg[:120], "severity": sev, "host": host,
@@ -419,12 +547,10 @@ def parse_nikto(data: str) -> list[dict]:
     return out
 
 
+@_parser("enum4linux-ng")
 def parse_enum4linux(data: str) -> list[dict]:
     """enum4linux-ng JSON -> SMB/AD findings (null session, shares, users)."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "target")
     host = o.get("target")
     out = []
     if (o.get("smb") or {}).get("null_session"):
@@ -448,14 +574,11 @@ def parse_enum4linux(data: str) -> list[dict]:
 _TLS_SEV = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low", "WARN": "low"}
 
 
+@_parser("testssl")
 def parse_testssl(data: str) -> list[dict]:
     """testssl.sh JSON -> TLS findings (OK/INFO rows dropped)."""
-    try:
-        arr = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     out = []
-    for r in arr if isinstance(arr, list) else []:
+    for r in _array(data, "id"):
         sev = _TLS_SEV.get((r.get("severity") or "").upper())
         if not sev:
             continue
@@ -467,10 +590,11 @@ def parse_testssl(data: str) -> list[dict]:
 _SMB_SHARE = re.compile(r"^\s+(?P<share>\S+)\s+(?P<perm>READ, WRITE|READ ONLY|READ|WRITE|NO ACCESS)")
 
 
+@_parser("smbmap")
 def parse_smbmap(data: str) -> list[dict]:
     """smbmap -H output -> share findings (readable/writable shares)."""
     out, host = [], None
-    for line in data.splitlines():
+    for line in _lines(data):
         ip = re.search(r"IP:\s*(\S+?):", line)
         if ip:
             host = ip.group(1)
@@ -486,10 +610,11 @@ def parse_smbmap(data: str) -> list[dict]:
 _SNMP = re.compile(r"^(?P<ip>\S+)\s+\[(?P<comm>[^\]]+)\]\s*(?P<rest>.*)$")
 
 
+@_parser("onesixtyone")
 def parse_snmp(data: str) -> list[dict]:
     """onesixtyone / snmp sweep output -> findings (accepted community strings)."""
     out = []
-    for line in data.splitlines():
+    for line in _lines(data):
         m = _SNMP.match(line.strip())
         if m:
             out.append({"name": f"SNMP community '{m.group('comm')}' accepted", "severity": "high",
@@ -500,34 +625,26 @@ def parse_snmp(data: str) -> list[dict]:
 
 # --- Wave D: web application tools --------------------------------------
 
+@_parser("feroxbuster", may_be_empty=True)
 def parse_feroxbuster(data: str) -> list[dict]:
     """feroxbuster --json output (JSONL) -> findings (discovered paths)."""
-    out = []
-    for line in data.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            o = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if o.get("type") not in (None, "response"):   # skip statistics lines
-            continue
+    def build(o):
         url, status = o.get("url"), o.get("status")
-        if not url:
-            continue
-        out.append({"name": url, "severity": "low" if status in (200, 204, 301, 302, 307, 401, 403) else "info",
-                    "host": urlparse(url).hostname, "matched_at": url,
-                    "template": f"{status} · {o.get('content_length')}b"})
-    return out
+        if o.get("type") not in (None, "response") or not url:   # skip statistics lines
+            return None
+        return {"name": url, "severity": "low" if status in (200, 204, 301, 302, 307, 401, 403) else "info",
+                "host": _host_of(url), "matched_at": url,
+                "template": f"{status} · {o.get('content_length')}b"}
+
+    return _json_findings("feroxbuster", data, ("type", "url"), build)
 
 
+@_parser("WPScan")
 def parse_wpscan(data: str) -> list[dict]:
     """wpscan --format json -> findings (core/plugin vulns, enumerated users)."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "target_url", "target_ip", "scan_aborted")
+    if o.get("scan_aborted"):
+        raise BadOutput(f"it gave up: {str(o['scan_aborted'])[:200]}")
     host = o.get("target_url") or o.get("target_ip")
     out = []
 
@@ -552,10 +669,11 @@ _SQLMAP_PARAM = re.compile(r"Parameter:\s*(?P<param>\S+)\s*\((?P<method>\w+)\)")
 _SQLMAP_TYPE = re.compile(r"^\s*Type:\s*(?P<type>.+)$")
 
 
+@_parser("sqlmap")
 def parse_sqlmap(data: str) -> list[dict]:
     """sqlmap output -> findings (one per injectable parameter)."""
     out, cur = [], None
-    for line in data.splitlines():
+    for line in _lines(data):
         m = _SQLMAP_PARAM.search(line)
         if m:
             cur = (m.group("param"), m.group("method"))
@@ -568,36 +686,28 @@ def parse_sqlmap(data: str) -> list[dict]:
     return out
 
 
+@_parser("dalfox", may_be_empty=True)
 def parse_dalfox(data: str) -> list[dict]:
     """dalfox jsonl output -> XSS findings."""
-    out = []
-    for line in data.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            o = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    def build(o):
         sev = (o.get("severity") or "medium").lower()
         if sev not in ("critical", "high", "medium", "low", "info"):
             sev = "medium"
         poc = o.get("poc") or o.get("data") or ""
-        out.append({"name": f"XSS: {o.get('message_str') or o.get('inject_type') or 'reflected'}",
-                    "severity": sev, "host": urlparse(poc).hostname,
-                    "matched_at": poc, "template": o.get("cwe") or "XSS"})
-    return out
+        return {"name": f"XSS: {o.get('message_str') or o.get('inject_type') or 'reflected'}",
+                "severity": sev, "host": _host_of(poc),
+                "matched_at": poc, "template": o.get("cwe") or "XSS"}
+
+    return _json_findings("dalfox", data, ("poc", "data"), build)
 
 
 _HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
 
 
+@_parser("OpenAPI")
 def parse_openapi(data: str) -> list[dict]:
     """OpenAPI 3.x / Swagger 2.0 JSON -> endpoint dicts (method, path, auth, params)."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "paths")
     global_sec = bool(o.get("security"))
     out = []
     for path, item in (o.get("paths") or {}).items():
@@ -611,22 +721,17 @@ def parse_openapi(data: str) -> list[dict]:
                 params += list(((ct.get("schema") or {}).get("properties") or {}).keys())
             auth = ("security" in op and bool(op.get("security"))) or (global_sec and "security" not in op)
             out.append({"method": method.upper(), "path": path, "auth": auth,
-                        "params": [p for p in params if p], "source": "openapi"})
+                        "params": [str(p) for p in params if p], "source": "openapi"})
     return out
 
 
+@_parser("arjun")
 def parse_arjun(data: str) -> list[dict]:
     """arjun JSON (url -> {params, method}) -> endpoint dicts with discovered params."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     out = []
-    for url, info in (o.items() if isinstance(o, dict) else []):
-        if not isinstance(info, dict):
-            continue
+    for url, info in json.loads(data).items():
         out.append({"method": (info.get("method") or "GET").upper(), "path": url, "auth": False,
-                    "params": info.get("params") or [], "source": "arjun"})
+                    "params": [str(p) for p in info.get("params") or []], "source": "arjun"})
     return out
 
 
@@ -640,16 +745,10 @@ def _score(value) -> float | None:
     return score if 0 <= score <= 10 else None
 
 
+@_parser("Nessus")
 def parse_nessus(data: str) -> list[dict]:
-    """Nessus .nessus XML -> vulnerability dicts (one per CVE; info items dropped).
-
-    # ponytail: stdlib ElementTree for operator-supplied scan files; switch to
-    #           defusedxml if ingesting untrusted XML.
-    """
-    try:
-        root = ET.fromstring(data)
-    except ET.ParseError:
-        return []
+    """Nessus .nessus XML -> vulnerability dicts (one per CVE; info items dropped)."""
+    root = _xml(data, "NessusClientData_v2")
     out = []
     for rh in root.iter("ReportHost"):
         host = rh.get("name")
@@ -669,12 +768,10 @@ def parse_nessus(data: str) -> list[dict]:
 _ZAP_SEV = {"high": "high", "medium": "medium", "low": "low", "informational": "info", "info": "info"}
 
 
+@_parser("ZAP")
 def parse_zap(data: str) -> list[dict]:
     """OWASP ZAP (or Burp) JSON report -> findings."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "site")
     out = []
     for site in (o.get("site") or []):
         host = site.get("@name") or site.get("name")
@@ -693,10 +790,11 @@ def parse_zap(data: str) -> list[dict]:
 _KERB_LOGIN = re.compile(r"VALID LOGIN:\s*(?:(?P<domain>[^\\/]+)[\\/])?(?P<user>[^:\s]+):")
 
 
+@_parser("kerbrute")
 def parse_kerbrute(data: str) -> list[dict]:
     """kerbrute output -> credentials for VALID LOGIN lines (password NOT stored)."""
     out = []
-    for line in data.splitlines():
+    for line in _lines(data):
         m = _KERB_LOGIN.search(line)
         if m:
             out.append({"protocol": "kerberos", "host": m.group("domain") or "",
@@ -708,10 +806,11 @@ def parse_kerbrute(data: str) -> list[dict]:
 _SPN_HASH = re.compile(r"\$krb5tgs\$\d+\$\*(?P<user>[^$*]+)\$(?P<domain>[^$]+)\$")
 
 
+@_parser("GetUserSPNs")
 def parse_getuserspns(data: str) -> list[dict]:
     """impacket GetUserSPNs output -> Kerberoastable findings (TGS hash NOT stored)."""
     out, seen = [], set()
-    for line in data.splitlines():
+    for line in _lines(data):
         m = _SPN_HASH.search(line)
         if m and m.group("user") not in seen:
             seen.add(m.group("user"))
@@ -723,10 +822,11 @@ def parse_getuserspns(data: str) -> list[dict]:
 _ASREP_HASH = re.compile(r"\$krb5asrep\$\d+\$(?P<user>[^@]+)@(?P<domain>[^:]+):")
 
 
+@_parser("GetNPUsers")
 def parse_getnpusers(data: str) -> list[dict]:
     """impacket GetNPUsers output -> AS-REP roastable findings (hash NOT stored)."""
     out, seen = [], set()
-    for line in data.splitlines():
+    for line in _lines(data):
         m = _ASREP_HASH.search(line)
         if m and m.group("user") not in seen:
             seen.add(m.group("user"))
@@ -739,10 +839,11 @@ def parse_getnpusers(data: str) -> list[dict]:
 _SECRETSDUMP = re.compile(r"^(?:(?P<domain>[^\\/:]+)[\\/])?(?P<user>[^:]+):(?P<rid>\d+):[0-9a-fA-F]{32}:[0-9a-fA-F]{32}:::")
 
 
+@_parser("secretsdump")
 def parse_secretsdump(data: str) -> list[dict]:
     """impacket secretsdump output -> credentials (identity only; hashes discarded)."""
     out = []
-    for line in data.splitlines():
+    for line in _lines(data):
         m = _SECRETSDUMP.match(line.strip())
         if m:
             user = m.group("user")
@@ -755,10 +856,11 @@ def parse_secretsdump(data: str) -> list[dict]:
 _RESP_USER = re.compile(r"NTLMv2-SSP Username\s*:\s*(?:(?P<domain>[^\\/]+)[\\/])?(?P<user>\S+)", re.I)
 
 
+@_parser("Responder")
 def parse_responder(data: str) -> list[dict]:
     """Responder log -> credentials for captured NetNTLM identities (hash NOT stored)."""
     out, seen = [], set()
-    for line in data.splitlines():
+    for line in _lines(data):
         m = _RESP_USER.search(line)
         if m and (m.group("domain"), m.group("user")) not in seen:
             seen.add((m.group("domain"), m.group("user")))
@@ -767,12 +869,10 @@ def parse_responder(data: str) -> list[dict]:
     return out
 
 
+@_parser("ldapdomaindump")
 def parse_ldapdomaindump(data: str) -> list[dict]:
     """ldapdomaindump JSON -> findings (enum summary + risky account flags)."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "users", "groups", "computers")
     users, groups, comps = o.get("users") or [], o.get("groups") or [], o.get("computers") or []
     domain = o.get("domain")
     out = [{"name": f"LDAP enum: {len(users)} users, {len(groups)} groups, {len(comps)} computers",
@@ -792,12 +892,10 @@ def parse_ldapdomaindump(data: str) -> list[dict]:
     return out
 
 
+@_parser("PingCastle")
 def parse_pingcastle(data: str) -> list[dict]:
     """PingCastle XML -> findings (one per risk rule; severity from points)."""
-    try:
-        root = ET.fromstring(data)
-    except ET.ParseError:
-        return []
+    root = _xml(data, "HealthcheckData")
     out = []
     for r in root.iter("HealthcheckRiskRule"):
         try:
@@ -811,9 +909,10 @@ def parse_pingcastle(data: str) -> list[dict]:
     return out
 
 
+@_parser("hashcat")
 def parse_hashcat_potfile(data: str) -> list[dict]:
     """hashcat potfile -> a single count finding. Plaintext and hashes are NOT stored."""
-    n = sum(1 for line in data.splitlines() if ":" in line and line.strip())
+    n = sum(1 for line in _lines(data) if ":" in line and line.strip())
     if not n:
         return []
     return [{"name": f"{n} password hash(es) cracked offline", "severity": "high", "host": None,
@@ -825,15 +924,13 @@ def parse_hashcat_potfile(data: str) -> list[dict]:
 _CLOUD_LEVEL = {"danger": "high", "warning": "medium", "info": "info"}
 
 
+@_parser("ScoutSuite")
 def parse_scoutsuite(data: str) -> list[dict]:
     """ScoutSuite results -> cloud posture findings (only rules with flagged resources)."""
     s = data.strip()
     if s.startswith("scoutsuite_results"):              # real output wraps JSON as JS
         s = s.split("=", 1)[1].strip().rstrip(";")
-    try:
-        o = json.loads(s)
-    except json.JSONDecodeError:
-        return []
+    o = _object(s, "services")
     provider = o.get("provider_code") or o.get("provider") or "cloud"
     out = []
     for svc, sdata in (o.get("services") or {}).items():
@@ -847,14 +944,11 @@ def parse_scoutsuite(data: str) -> list[dict]:
     return out
 
 
+@_parser("Prowler")
 def parse_prowler(data: str) -> list[dict]:
     """Prowler JSON -> findings for FAIL checks."""
-    try:
-        arr = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     out = []
-    for c in (arr if isinstance(arr, list) else []):
+    for c in _array(data, "Status", "status_code"):
         if (c.get("Status") or c.get("status_code") or "").upper() not in ("FAIL", "FAILED"):
             continue
         sev = (c.get("Severity") or c.get("severity") or "medium").lower()
@@ -872,13 +966,14 @@ def parse_prowler(data: str) -> list[dict]:
 _CVE_RE = re.compile(r"CVE-\d{4}-\d+")
 
 
+@_parser("linpeas")
 def parse_linpeas(data: str) -> list[dict]:
     """linpeas/winpeas output -> local privilege-escalation lead findings.
 
     Keeps lines flagged '[+]'; severity from linpeas' own confidence wording.
     """
     out = []
-    for line in data.splitlines():
+    for line in _lines(data):
         line = line.strip()
         if not line.startswith("[+]"):
             continue
@@ -892,27 +987,21 @@ def parse_linpeas(data: str) -> list[dict]:
     return out
 
 
+@_parser("Metasploit loot")
 def parse_msf_loot(data: str) -> list[dict]:
     """Metasploit loot JSON -> loot items (reference only; no secret content stored)."""
-    try:
-        arr = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     out = []
-    for item in (arr if isinstance(arr, list) else []):
-        out.append({"name": item.get("info") or item.get("type") or item.get("path"),
+    for item in _array(data, "path", "info", "type"):
+        out.append({"name": item.get("info") or item.get("type") or item.get("path") or "?",
                     "host": item.get("host"), "kind": item.get("type") or "loot", "notes": item.get("path")})
     return out
 
 
+@_parser("Sliver")
 def parse_sliver_sessions(data: str) -> list[dict]:
     """C2 (Sliver) session export -> findings documenting active footholds."""
-    try:
-        arr = json.loads(data)
-    except json.JSONDecodeError:
-        return []
     out = []
-    for s in (arr if isinstance(arr, list) else []):
+    for s in _array(data, "ID", "Hostname"):
         host = s.get("Hostname") or s.get("RemoteAddress")
         out.append({"name": f"Active C2 session: {s.get('Username')}@{host}", "severity": "info",
                     "host": host, "matched_at": f"{s.get('OS', '')} · {s.get('RemoteAddress', '')}".strip(" ·"),
@@ -923,12 +1012,10 @@ def parse_sliver_sessions(data: str) -> list[dict]:
 _TRIVY_CVSS = {"CRITICAL": 9.8, "HIGH": 7.5, "MEDIUM": 5.0, "LOW": 3.0}
 
 
+@_parser("Trivy")
 def parse_trivy(data: str) -> list[dict]:
     """Trivy JSON -> vulnerability dicts (image/IaC scan)."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "Results", "ArtifactName")   # an image without packages has no Results
     out = []
     for res in (o.get("Results") or []):
         target = res.get("Target")
@@ -948,12 +1035,10 @@ def parse_trivy(data: str) -> list[dict]:
     return out
 
 
+@_parser("grype")
 def parse_grype(data: str) -> list[dict]:
     """grype JSON (image / directory / SBOM scan) -> vulnerability dicts."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "matches")
     t = (o.get("source") or {}).get("target")
     target = t.get("userInput") if isinstance(t, dict) else t   # image -> object, dir -> string
     out = []
@@ -980,12 +1065,10 @@ def parse_grype(data: str) -> list[dict]:
 _SSH_NOTE_SEV = {"fail": "medium", "warn": "low"}
 
 
+@_parser("ssh-audit")
 def parse_ssh_audit(data: str) -> list[dict]:
     """ssh-audit JSON -> SSH config findings: weak/broken algorithms + known CVEs for the banner."""
-    try:
-        o = json.loads(data)
-    except json.JSONDecodeError:
-        return []
+    o = _object(data, "kex", "banner")
     host = str(o.get("target") or "").rsplit(":", 1)[0] or None   # "10.10.10.5:22" -> "10.10.10.5"
     banner = (o.get("banner") or {}).get("software") or ""
     out = []

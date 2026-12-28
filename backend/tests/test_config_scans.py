@@ -15,6 +15,14 @@ SAMPLES = os.path.join(BACKEND, "samples")
 def _s(f): return open(os.path.join(SAMPLES, f), encoding="utf-8").read()
 
 
+def refused(parse, text):
+    try:
+        out = parse(text)
+    except parsers.BadOutput:
+        return
+    raise AssertionError(f"accepted as output: {out}")
+
+
 def check():
     # grype: 3 CVEs (id-less match skipped); cvss from metrics, else severity fallback
     g = parsers.parse_grype(_s("grype_sample.json"))
@@ -26,7 +34,7 @@ def check():
     assert by["CVE-2023-0286"]["service"] == "openssl 1.1.1k"
     assert parsers.parse_grype('{"source":{"target":"/srv/app"},"matches":[{"vulnerability":{"id":"CVE-1"},'
                                '"artifact":{"name":"x"}}]}')[0]["host"] == "/srv/app"   # dir scan -> string
-    assert parsers.parse_grype("not json") == []
+    refused(parsers.parse_grype, "not json")   # a failed tool is not "0 findings"
 
     # ssh-audit: 4 fail notes (medium) + 1 warn (low) + 1 CVE (high); info notes ignored
     sa = parsers.parse_ssh_audit(_s("sshaudit_sample.json"))
@@ -36,7 +44,8 @@ def check():
     cve = next(f for f in sa if f["template"] == "CVE-2024-6387")
     assert cve["severity"] == "high" and cve["host"] == "10.10.10.5" and cve["matched_at"] == "OpenSSH_8.9p1"
     assert not any("chacha20" in f["name"] for f in sa)
-    assert parsers.parse_ssh_audit("{}") == [] and parsers.parse_ssh_audit("junk") == []
+    refused(parsers.parse_ssh_audit, "{}")
+    refused(parsers.parse_ssh_audit, "junk")
 
     # storage
     conn = db.connect(":memory:")

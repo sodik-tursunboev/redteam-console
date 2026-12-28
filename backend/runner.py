@@ -12,7 +12,6 @@ ignores what it doesn't need.
 """
 from __future__ import annotations
 
-import io
 import os
 import shutil
 import signal
@@ -180,8 +179,9 @@ def _text(f) -> str:
     data = f.read(MAX_OUTPUT + 1)
     if len(data) > MAX_OUTPUT:
         raise _NoResult(f"more than {MAX_OUTPUT // 1024 // 1024} MB of output")
-    # "replace": a target must not be able to hide a result by sending one byte that is not UTF-8
-    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
+    # "replace": a target must not be able to hide a result by sending one byte that is not UTF-8.
+    # Line ends stay as they are: a lone carriage return in a banner must not become a new line
+    return data.decode("utf-8", "replace")
 
 
 def _run(argv: list[str], timeout: int) -> tuple[str, int]:
@@ -423,7 +423,10 @@ def run_tool(conn, eng: dict, tool: str, target: str,
             raw, code = _netexec_live(target, creds, protocol, timeout)
         else:
             raw, code = _raw_output(spec, target, wordlist, timeout)
-        parsed = spec["parse"](raw)
+        try:
+            parsed = spec["parse"](raw)
+        except parsers.BadOutput as exc:
+            raise _NoResult(f"exit code {code}, {exc}" if code else str(exc)) from exc
         if code and not parsed:  # not on its own: ssh-audit, testssl and wpscan use it for "found something"
             raise _NoResult(f"exit code {code} and no result")
         summary = _store(conn, eng["id"], tool, spec["kind"], parsed)

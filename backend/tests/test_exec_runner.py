@@ -51,6 +51,13 @@ class Lab:
         self.argv = None
         return runner.run_tool(self.conn, self.eng, tool, target, **{"approved": True, **kw})
 
+    def started(self, tool, target, **kw):
+        """For checks of the command line only: the fake tool prints nothing useful, which is a failed run."""
+        try:
+            self.go(tool, target, **kw)
+        except runner.ToolFailed:
+            pass
+
     def last(self):
         e = db.get_timeline(self.conn, self.eng["id"])[0]
         return e["kind"], e["message"]
@@ -69,17 +76,17 @@ def check_stays_on_the_checked_host():
     with Lab() as lab:
         for tool, flag in (("whatweb", "--follow-redirect=same-site"), ("sqlmap", "--ignore-redirects"),
                            ("arjun", "--disable-redirects"), ("nuclei", "-dr")):
-            lab.go(tool, "http://web.acme.test/")
+            lab.started(tool, "http://web.acme.test/")
             assert flag in lab.argv, (tool, lab.argv)
         # without --dc, kerbrute asks DNS which domain controller to spray
-        lab.go("kerbrute", "acme.test")
+        lab.started("kerbrute", "acme.test")
         assert lab.argv[lab.argv.index("--dc") + 1] == "acme.test", lab.argv
 
 
 def check_wordlist_cannot_replace_the_host():
     """ffuf reads -w as "file:KEYWORD" and as a comma list. With the keyword web.acme.test, each line
     of the file would take the place of the checked host in the URL."""
-    with tempfile.TemporaryDirectory() as d, Lab("import sys; open(sys.argv[8], 'w').write('{}')") as lab:
+    with tempfile.TemporaryDirectory() as d, Lab("import sys; open(sys.argv[8], 'w').write('{\"results\": []}')") as lab:
         words = os.path.join(d, "words.txt")
         with open(words, "w", encoding="utf-8") as f:
             f.write("admin\n")
@@ -103,7 +110,7 @@ def check_target_is_not_a_file():
             for tool in ("nikto", "netexec", "dnsx"):
                 refused(runner.OutOfScope, lab.go, tool, "web.acme.test", creds="u:p")
                 assert lab.argv is None and lab.last()[0] == "BLOCKED", (tool, lab.argv)
-                lab.go(tool, "acme.test", creds="u:p")  # a folder is not read as a list
+                lab.started(tool, "acme.test", creds="u:p")  # a folder is not read as a list
                 assert lab.argv, tool
             assert lab.go("nikto", "web.acme.test", use_sample=True)["source"] == "sample"
         finally:

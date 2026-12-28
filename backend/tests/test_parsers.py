@@ -6,9 +6,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(HERE)
 sys.path.insert(0, BACKEND)
 from parsers import (  # noqa: E402
-    parse_ffuf_json, parse_netexec, parse_nmap_xml, parse_nuclei_jsonl)
+    BadOutput, parse_ffuf_json, parse_netexec, parse_nmap_xml, parse_nuclei_jsonl)
 
 SAMPLES = os.path.join(BACKEND, "samples")
+
+
+def refused(parse, text):
+    try:
+        out = parse(text)
+    except BadOutput:
+        return
+    raise AssertionError(f"accepted as output: {out}")
 
 
 def check():
@@ -35,7 +43,7 @@ def check():
     assert admin["severity"] == "low" and admin["host"] == "web.acme.test"
     backup = next(f for f in ffuf if f["name"] == "backup")  # 403 -> info, not low
     assert backup["severity"] == "info"
-    assert parse_ffuf_json("not json") == []  # tolerant
+    refused(parse_ffuf_json, "not json")  # a failed tool is not "0 findings"
 
     import json as _json
     nxc = parse_netexec(open(os.path.join(SAMPLES, "netexec_sample.txt"), encoding="utf-8").read())
