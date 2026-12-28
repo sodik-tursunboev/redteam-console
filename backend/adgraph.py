@@ -16,15 +16,46 @@ def ingest(conn, eid: int, json_text: str) -> dict:
     with conn.transaction():
         for n in g["nodes"]:
             db.upsert_graph_node(conn, eid, n)
+        _name_sids(conn, eid, g)
         for e in g["edges"]:
             db.add_graph_edge(conn, eid, e["src"], e["dst"], e["etype"])
         db.link_owned_from_creds(conn, eid)
         _ad_findings(conn, eid, g)
-        counts = db.get_graph_counts(conn, eid)
+        counts = {**db.get_graph_counts(conn, eid), "unnamed": unnamed(conn, eid)}
         db.add_event(conn, eid, "INFO",
                      f"AD ingest: {counts['nodes']} nodes, {counts['edges']} edges, "
-                     f"{counts['owned']} owned, {counts['high_value']} high-value")
+                     f"{counts['owned']} owned, {counts['high_value']} high-value"
+                     + (f". {counts['unnamed']} linked object(s) not imported yet" if counts["unnamed"] else ""))
     return counts
+
+
+def _name_sids(conn, eid: int, g: dict) -> None:
+    """Give names to edge ends that are still SIDs, because their object came in another file: in the new
+    edges from what is stored, and in the stored edges from what is new."""
+    names = {r["sid"]: r["name"] for r in conn.execute(
+        "SELECT sid, name FROM graph_nodes WHERE engagement_id=? AND sid IS NOT NULL", (eid,))}
+    stored = [dict(r) for r in conn.execute(
+        "SELECT id, src, dst, etype FROM graph_edges WHERE engagement_id=?", (eid,))]
+    for e in stored + g["edges"]:
+        src, dst = names.get(e["src"], e["src"]), names.get(e["dst"], e["dst"])
+        if (src, dst) == (e["src"], e["dst"]):
+            continue
+        if "id" in e:
+            conn.execute("DELETE FROM graph_edges WHERE id=?", (e["id"],))
+            conn.execute("DELETE FROM findings WHERE engagement_id=? AND tool='sharphound' AND name IN (?, ?)",
+                         (eid, f"DCSync: {e['src']}", f"RBCD: {e['src']} -> {e['dst']}"))
+            g["edges"].append({"src": src, "dst": dst, "etype": e["etype"]})
+        else:
+            e["src"], e["dst"] = src, dst
+    g["edges"] = [e for e in g["edges"] if e["src"] != e["dst"]]
+
+
+def unnamed(conn, eid: int) -> int:
+    """How many objects are linked in the graph but not imported. With any, a path can be missing."""
+    return conn.execute(
+        "SELECT count(*) FROM (SELECT src n FROM graph_edges WHERE engagement_id=? UNION "
+        "SELECT dst FROM graph_edges WHERE engagement_id=?) WHERE n LIKE '%S-1-%' "
+        "AND n NOT IN (SELECT name FROM graph_nodes WHERE engagement_id=?)", (eid, eid, eid)).fetchone()[0]
 
 
 def _ad_findings(conn, eid: int, g: dict) -> None:

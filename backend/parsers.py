@@ -296,15 +296,20 @@ def parse_netexec(data: str) -> list[dict]:
     return out
 
 
-_HV_NAMES = ("DOMAIN ADMINS", "ENTERPRISE ADMINS", "DOMAIN CONTROLLERS",
-             "ADMINISTRATORS@", "SCHEMA ADMINS")
+_HV_NAMES = {"DOMAIN ADMINS", "ENTERPRISE ADMINS", "DOMAIN CONTROLLERS", "ADMINISTRATORS", "SCHEMA ADMINS"}
+# the same groups by number, which no translation or rename changes
+_HV_SID = re.compile(r"S-1-5-21-\d+-\d+-\d+-(512|516|518|519)|(.+-)?S-1-5-32-544")
+_REAL_SID = re.compile(r"(.+-)?S-1-5-(21-\d+-\d+-\d+-\d+|32-\d+)")
 _SH_TYPES = {"users": "User", "groups": "Group", "computers": "Computer",
              "domains": "Domain", "ous": "OU", "gpos": "GPO", "containers": "Container"}
 
 
-def _hv_by_name(name: str) -> bool:
-    n = (name or "").upper()
-    return any(h in n for h in _HV_NAMES)
+def _high_value(ntype: str, name: str, sid: str | None) -> bool:
+    """The domain itself and the groups that own it. By name only without a real SID, and only the exact
+    name: FORMER DOMAIN ADMINS and DHCP ADMINISTRATORS are not targets."""
+    if ntype == "Domain" or (sid and _HV_SID.fullmatch(sid)):
+        return True
+    return not (sid and _REAL_SID.fullmatch(sid)) and name.upper().split("@")[0] in _HV_NAMES
 
 
 @_parser("SharpHound")
@@ -315,6 +320,8 @@ def parse_sharphound(data: str) -> dict:
     single collector file of the {"data": [...], "meta": {"type": ...}} shape.
     Edges are resolved from SIDs to names: MemberOf (group members), ACL rights
     (Aces: GenericAll/WriteDacl/Owns/...), and AdminTo (computer LocalAdmins).
+    SharpHound writes one file per type, so the other end is often in another file: that end stays
+    a SID, and adgraph.ingest names it when the file with it is imported.
     # ponytail: a documented subset of the schema — enough for attack-path
     #           reasoning; add edge kinds as needed for a specific collector.
     """
@@ -343,43 +350,41 @@ def parse_sharphound(data: str) -> dict:
                 sid2name[sid] = name
             nodes.append({
                 "ntype": ntype, "name": name, "sid": sid,
-                "high_value": bool(props.get("highvalue")) or _hv_by_name(name),
+                "high_value": bool(props.get("highvalue")) or _high_value(ntype, name, sid),
                 "props": {"enabled": props.get("enabled"),
                           "spn": bool(props.get("hasspn") or props.get("serviceprincipalnames"))},
             })
             objs.append((ntype, obj, name))
 
     edges: list[dict] = []
+
+    def link(src: str | None, dst: str | None, etype: str | None) -> None:
+        src, dst = sid2name.get(src, src), sid2name.get(dst, dst)
+        if src and dst and etype and src != dst:
+            edges.append({"src": src, "dst": dst, "etype": etype})
+
     for ntype, obj, name in objs:
         for m in (obj.get("Members") or []):
-            src = sid2name.get(m.get("ObjectIdentifier"))
-            if src and src != name:
-                edges.append({"src": src, "dst": name, "etype": "MemberOf"})
+            link(m.get("ObjectIdentifier"), name, "MemberOf")
         for ace in (obj.get("Aces") or []):
-            src = sid2name.get(ace.get("PrincipalSID"))
-            right = ace.get("RightName")
-            if src and right and src != name:
-                edges.append({"src": src, "dst": name, "etype": right})
+            link(ace.get("PrincipalSID"), name, ace.get("RightName"))
         la = obj.get("LocalAdmins")
-        results = la.get("Results") if isinstance(la, dict) else la
-        for a in (results or []):
-            src = sid2name.get(a.get("ObjectIdentifier"))
-            if src and src != name:
-                edges.append({"src": src, "dst": name, "etype": "AdminTo"})
+        results = list((la.get("Results") if isinstance(la, dict) else la) or [])
+        for group in (obj.get("LocalGroups") or []):   # collectors since 2023 list all local groups
+            if (group.get("ObjectIdentifier") or "").endswith("-544"):   # Administrators
+                results += group.get("Results") or []
+        for a in results:
+            link(a.get("ObjectIdentifier"), name, "AdminTo")
         # Sessions: a user logged into this computer. Own the box -> reach the user.
         sess = obj.get("Sessions")
         sresults = sess.get("Results") if isinstance(sess, dict) else sess
         for s in (sresults or []):
-            dst = sid2name.get(s.get("UserSID") or s.get("ObjectIdentifier"))
-            if dst and dst != name:
-                edges.append({"src": name, "dst": dst, "etype": "HasSession"})
+            link(name, s.get("UserSID") or s.get("ObjectIdentifier"), "HasSession")
         # AllowedToAct = resource-based constrained delegation: principal can take over this computer.
         ata = obj.get("AllowedToAct")
         aresults = ata.get("Results") if isinstance(ata, dict) else ata
         for a in (aresults or []):
-            src = sid2name.get(a.get("ObjectIdentifier"))
-            if src and src != name:
-                edges.append({"src": src, "dst": name, "etype": "AllowedToAct"})
+            link(a.get("ObjectIdentifier"), name, "AllowedToAct")
 
     seen, uniq = set(), []
     for e in edges:

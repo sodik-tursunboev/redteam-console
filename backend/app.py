@@ -263,7 +263,8 @@ def graph(eid: int):
 def attack_paths(eid: int):
     if not db.get_engagement(conn, eid):
         raise HTTPException(404, "no such engagement")
-    return {"paths": adgraph.attack_paths(conn, eid), "graph": db.get_graph_counts(conn, eid)}
+    return {"paths": adgraph.attack_paths(conn, eid), "graph": db.get_graph_counts(conn, eid),
+            "unnamed": adgraph.unnamed(conn, eid)}
 
 
 @app.get("/api/engagements/{eid}/persistence")
