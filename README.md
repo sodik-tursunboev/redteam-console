@@ -113,7 +113,8 @@ uvicorn app:app            # open http://127.0.0.1:8000
 
 **Sample mode (default):** every tool ships saved output in `backend/samples/`, so
 the whole console demos **end-to-end offline with no tools installed** (great on
-Windows). Untick *sample* on a Kali box to run the real binaries.
+Windows). Untick *sample* on a Kali box to run the real binaries; if a
+tool is missing, the run fails and never stores demo data in its place.
 
 ### 90-second demo
 1. **New engagement** → scope `10.10.10.0/24`, `*.acme.test`, and an exclusion `!10.10.10.1`.
@@ -132,7 +133,7 @@ No framework — plain `assert` files, run offline against the samples:
 
 ```bash
 cd backend
-for t in tests/test_*.py; do python "$t"; done   # 22 suites
+for t in tests/test_*.py; do python "$t" || break; done
 ```
 
 Security-critical paths (scope gate, approvals, tamper-evident audit, no-secrets,
@@ -144,7 +145,7 @@ the intel correlation engine, the AI grounding + safety prompt) each have a name
 backend/
   scope.py        # fail-closed scope gate (+ !exclusions)        <- security-critical
   parsers.py      # tool output -> dicts (pure, tested vs samples/)
-  runner.py       # scope-checked subprocess wrapper + sample fallback
+  runner.py       # scope-checked subprocess wrapper, or sample replay
   db.py           # sqlite workspace, AD graph, tamper-evident timeline
   adgraph.py / attackpaths.py   # SharpHound/certipy ingest + BFS attack paths
   vulnmap.py / credimport.py / webimport.py / postex.py   # importers
