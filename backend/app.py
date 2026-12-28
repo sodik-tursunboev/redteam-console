@@ -4,13 +4,15 @@ from __future__ import annotations
 import csv
 import datetime
 import io
+import ipaddress
 import os
+import re
 import signal
 import threading
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -61,6 +63,40 @@ async def _lifespan(_app):
 app = FastAPI(title="Red-Team Console", lifespan=_lifespan)
 conn = db.connect(DB_PATH)
 app.mount("/web", StaticFiles(directory=WEBDIR), name="web")   # serves vendored cytoscape.min.js
+
+_LOCAL_HOST = re.compile(r"(localhost|127(\.[0-9]{1,3}){3}|\[::1\])(:[0-9]{1,5})?")
+
+
+def _is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address.removeprefix("::ffff:")).is_loopback
+    except ValueError:
+        return False
+
+
+@app.middleware("http")
+async def _only_this_console(request: Request, call_next):
+    """There is no login, so answer only this computer, and in a browser only the console's own pages.
+
+    - The caller must be on loopback, even if the server was started with --host 0.0.0.0.
+    - Host must be a loopback name: any website can point its own name at 127.0.0.1 (DNS rebinding).
+    - A browser names the page that sent a POST in Origin, and that must be the console itself. Another
+      port on localhost, such as the vulnerable lab, is another origin. curl sends no Origin.
+    """
+    host = request.headers.get("host", "").lower()
+    origin = request.headers.get("origin")
+    if not _is_loopback(request.client.host if request.client else ""):
+        why = "the console has no login, so it only answers this computer; use an SSH tunnel to reach it from another"
+    elif not _LOCAL_HOST.fullmatch(host):
+        why = "open the console as http://127.0.0.1 or http://localhost"
+    elif origin is not None and origin.lower() != f"{request.url.scheme}://{host}":
+        why = "the request came from another website"
+    else:
+        response = await call_next(request)
+        response.headers["X-Frame-Options"] = "DENY"  # no other site may frame it and steer the clicks
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+    return JSONResponse({"detail": f"refused: {why}"}, 403)
 
 
 class NewEngagement(BaseModel):

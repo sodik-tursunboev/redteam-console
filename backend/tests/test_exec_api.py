@@ -60,6 +60,78 @@ class Console:
         return out
 
 
+def check_only_the_console_itself():
+    """There is no login. A website open in the operator's browser can still send requests to 127.0.0.1."""
+    with Console() as c:
+        me = f"127.0.0.1:{c.port}"
+        new = {"name": "x", "scope": ["10.0.0.5"]}
+
+        def engagements():
+            return len(json.loads(c.call("GET", "/api/engagements")[2]))
+
+        # the console's own page, curl, and an SSH tunnel on another port
+        for ok in ({}, {"Origin": f"http://{me}"}, {"Host": f"localhost:{c.port}", "Origin": f"http://localhost:{c.port}"},
+                   {"Host": "LOCALHOST:9000", "Origin": "http://localhost:9000"}, {"Host": "localhost"},
+                   {"Host": f"[::1]:{c.port}", "Origin": f"http://[::1]:{c.port}"}):
+            before = engagements()
+            assert c.call("POST", "/api/engagements", new, **ok)[0] == 200, ok
+            assert engagements() == before + 1
+            assert c.call("GET", "/", **ok)[0] == 200, ok
+        assert c.call("GET", "/web/vendor/3d-force-graph.min.js")[0] == 200
+        assert c.call("POST", "/api/engagements/1/persistence", {"mechanism": "task"})[0] == 200
+
+        # a website: a plain form post needs no permission from the server, and these routes take no body.
+        # http://localhost:3000 is the vulnerable lab, http://127.0.0.1 without the port is another server
+        before = engagements()
+        for origin in ("http://evil.test", "null", "http://localhost:3000", "http://127.0.0.1", f"https://{me}",
+                       f"http://{me}.evil.test", f"http://localhost:{c.port}", ""):
+            for path, body in (("/api/engagements/1/persistence/1/removed", None), ("/api/engagements/1/correlate", None),
+                               ("/api/engagements", new), ("/api/engagements/1/run", {"tool": "nmap", "target": "10.0.0.5"})):
+                for kind in ("text/plain", "application/x-www-form-urlencoded", "application/json", None):
+                    got = c.call("POST", path, body, Origin=origin, Content_Type=kind)
+                    assert got[0] == 403, (origin, path, kind, got)
+        # DNS rebinding: evil.test points to 127.0.0.1, so its page is "same origin" with the console
+        for host in ("evil.test", f"evil.test:{c.port}", f"127.0.0.1.evil.test:{c.port}", "localhost.evil.test",
+                     f"evil@127.0.0.1:{c.port}", "10.0.0.7:8000", "0.0.0.0", "localhost.", "", "[::1", "[::2]:8000"):
+            for path in ("/", "/api/engagements", "/api/engagements/1/export.json", "/web/index.html", "/docs"):
+                assert c.call("GET", path, Host=host)[0] == 403, (host, path)
+            assert c.call("POST", "/api/engagements", new, Host=host, Origin=f"http://{host}")[0] == 403, host
+        assert engagements() == before
+        assert json.loads(c.call("GET", "/api/engagements/1/persistence")[2])["outstanding"] == 1
+
+        # no other site may show the console in a frame and have the operator click "approve write"
+        for path in ("/", "/api/engagements/1/report", "/web/index.html"):
+            headers = {k.lower(): v for k, v in c.call("GET", path)[1].items()}
+            assert headers.get("x-frame-options") == "DENY" and headers.get("x-content-type-options") == "nosniff", path
+            assert "access-control-allow-origin" not in headers
+
+
+def check_only_this_computer():
+    """With --host 0.0.0.0 the port is open to the network, and there is still no login."""
+    os.environ["RTC_DB"] = ":memory:"
+    import asyncio
+    import app
+
+    def ask(client):
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+        asyncio.run(app.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+                             "scheme": "http", "path": "/api/engagements", "raw_path": b"/api/engagements",
+                             "query_string": b"", "root_path": "", "headers": [(b"host", b"localhost:8000")],
+                             "client": client, "server": ("127.0.0.1", 8000)}, receive, send))
+        return sent[0]["status"]
+
+    for client in (("127.0.0.1", 5), ("127.0.0.9", 5), ("::1", 5), ("::ffff:127.0.0.1", 5)):
+        assert ask(client) == 200, client
+    for client in (("192.168.1.20", 5), ("10.0.0.5", 5), ("fe80::1", 5), ("::ffff:192.168.1.20", 5), ("127.evil.test", 5), None):
+        assert ask(client) == 403, client
+
+
 def check_stopping_the_console_stops_the_tool():
     """Ctrl+C and closing the terminal are the emergency stop. A scan must not outlive the console."""
     if os.name == "nt":  # needs POSIX signals and a script as a program
