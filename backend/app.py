@@ -237,6 +237,7 @@ def ingest_ad(eid: int, body: IngestReq):
     if body.source == "sample":
         with open(os.path.join(SAMPLES, _SAMPLE_FILE[body.kind]), encoding="utf-8") as f:
             text = f.read()
+        db.add_event(conn, eid, "INFO", f"{body.kind} import uses the bundled demo data (sample)")
     elif body.content:
         text = body.content
     else:
@@ -388,6 +389,13 @@ def export_json(eid: int):
     }
 
 
+def _cell(value) -> str:
+    """A CSV cell that a spreadsheet shows as text. Targets choose page titles and banners, and a
+    cell that starts like a formula would run on the reader's computer."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else text
+
+
 @app.get("/api/engagements/{eid}/findings.csv")
 def export_csv(eid: int):
     if not db.get_engagement(conn, eid):
@@ -396,7 +404,7 @@ def export_csv(eid: int):
     w = csv.writer(buf)
     w.writerow(["severity", "finding", "tool", "host", "detail"])
     for f in db.get_workspace(conn, eid)["findings"]:
-        w.writerow([f.get("severity"), f.get("name"), f.get("tool"), f.get("host"), f.get("detail")])
+        w.writerow([_cell(f.get(k)) for k in ("severity", "name", "tool", "host", "detail")])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": "attachment; filename=findings.csv"})
 
