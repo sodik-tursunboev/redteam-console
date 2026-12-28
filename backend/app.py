@@ -422,6 +422,8 @@ def engagement_report(eid: int):
     techniques = attack_map.observed(ws, edges, persist)
     moves = intel.analyze({**ws, "persistence": persist}, edges, paths,
                           db.get_graph(conn, eid)["nodes"], e["scope"])
-    return report.render_html(e, ws, db.get_timeline(conn, eid), now,
+    page = report.render_html(e, ws, db.get_timeline(conn, eid), now,
                               paths, persist, techniques,
                               db.verify_timeline(conn, eid), moves)
+    # The report is made of text that targets sent and needs no script or outside file, so allow none
+    return HTMLResponse(page, headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})

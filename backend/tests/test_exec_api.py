@@ -104,6 +104,8 @@ def check_only_the_console_itself():
             headers = {k.lower(): v for k, v in c.call("GET", path)[1].items()}
             assert headers.get("x-frame-options") == "DENY" and headers.get("x-content-type-options") == "nosniff", path
             assert "access-control-allow-origin" not in headers
+            if path.endswith("/report"):  # built from what targets sent: no script may run in it
+                assert headers.get("content-security-policy", "").startswith("default-src 'none';"), headers
 
 
 def check_only_this_computer():
