@@ -349,9 +349,9 @@ const api = (p,o)=>fetch("/api"+p,o).then(async r=>{const j=await r.json().catch
   if(!r.ok)throw new Error(j.detail||r.statusText);return j;});
 let active=null, phase="intel", lastAp={paths:[]}, lastIntel=null;
 const $=id=>document.getElementById(id);
-const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=n=>`<svg class="ic"><use href="#i-${n}"/></svg>`;
-const tag=s=>`<span class="tag t-${s||'unknown'}">${esc((s||'—').toUpperCase())}</span>`;
+const tag=s=>`<span class="tag t-${esc(s||'unknown')}">${esc((s||'—').toUpperCase())}</span>`;
 const pad2=n=>String(n).padStart(2,"0");
 
 function tick(){const d=new Date();const c=$("clock");
@@ -625,7 +625,7 @@ async function runTool(){
     protocol:$("proto").value||null,approved:$("approve").checked};
   try{const r=await api(`/engagements/${active}/run`,{method:"POST",
     headers:{"content-type":"application/json"},body:JSON.stringify(body)});
-    toast(`${esc(r.tool)} (${r.source}) — ${esc(r.summary)}`,true);
+    toast(`${esc(r.tool)} (${esc(r.source)}) — ${esc(r.summary)}`,true);
   }catch(e){toast(esc(e.message),false);}
   refresh();
 }
@@ -777,7 +777,7 @@ function setCt(id,n){const el=$("ct-"+id);if(el)el.textContent=n||"";}
 
 const POSTC={Critical:"var(--crit)",High:"var(--high)",Elevated:"var(--med)",Baseline:"var(--dim)"};
 function moveCard(m){
-  return `<div class="move sev-${m.severity}">
+  return `<div class="move sev-${esc(m.severity)}">
     <div class="pr"><b>${m.priority}</b><span class="l">prio</span></div>
     <div class="mb">
       <div class="mh">${tag(m.severity)}<h4>${esc(m.title)}</h4>${m.attack?`<span class="att">${esc(m.attack.id)} ${esc(m.attack.name)}</span>`:''}</div>
@@ -797,7 +797,7 @@ function renderIntel(res){
   $("intel-hosts").innerHTML=res.hosts.length?`<table><thead><tr><th>host</th><th>risk</th><th>top driver</th><th>cvss</th><th>foothold</th><th>on path</th><th>find</th></tr></thead><tbody>
     ${res.hosts.map(h=>`<tr><td>${esc(h.host)}</td>
       <td><span class="rbar"><i style="width:${h.score}%;background:${h.score>=70?'var(--crit)':h.score>=40?'var(--med)':'var(--low)'}"></i></span>${h.score}</td>
-      <td class="dim">${esc(h.top_driver)}</td><td>${h.max_cvss??'<span class="dim">—</span>'}</td>
+      <td class="dim">${esc(h.top_driver)}</td><td>${h.max_cvss?esc(h.max_cvss):'<span class="dim">—</span>'}</td>
       <td>${h.foothold?'<span class="mono-ok">yes</span>':'<span class="dim">—</span>'}</td>
       <td>${h.on_path?tag('high'):'<span class="dim">—</span>'}</td><td class="num">${h.findings}</td></tr>`).join("")}</tbody></table>`
     :`<div class="empty">no hosts yet — run nmap / masscan</div>`;
@@ -869,7 +869,7 @@ async function refresh(){
       ${kpi("tree","Hosts",w.hosts.length,svc+" services")}
       ${kpi("list","Findings",totalF,(sev.critical+sev.high)+" crit/high",totalF>0)}
       ${kpi("key","Credentials",w.credentials.length,admins+" admin")}
-      ${kpi("vuln","Vulns",w.vulnerabilities.length,maxCvss?("max CVSS "+maxCvss):"")}
+      ${kpi("vuln","Vulns",w.vulnerabilities.length,maxCvss?esc("max CVSS "+maxCvss):"")}
       ${kpi("loot","Loot",w.loot.length,"")}
       ${kpi("persist","Persist open",pr.outstanding,pr.overdue?`<span class="critical">${pr.overdue} overdue</span>`:(pr.items.length-pr.outstanding)+" cleared",pr.outstanding>0)}
       ${kpi("attack","ATT&CK",(at.techniques||[]).length,"techniques")}
@@ -878,12 +878,12 @@ async function refresh(){
     <div class="block"><div class="sec">${icon("list")} Severity breakdown</div><div class="pad">
       <div class="meter">${bar}</div><div class="mleg">${leg}</div></div></div>`;
   $("ov-events").innerHTML=t.slice(0,9).map(e=>
-    `<div class="le ${e.kind}"><span class="mg">${esc(e.message)}</span><span class="tm">${e.created_at}</span></div>`).join("")||`<div class="empty">nothing yet</div>`;
+    `<div class="le ${esc(e.kind)}"><span class="mg">${esc(e.message)}</span><span class="tm">${esc(e.created_at)}</span></div>`).join("")||`<div class="empty">nothing yet</div>`;
 
   // hosts
   $("hosts").innerHTML=w.hosts.length?w.hosts.map(h=>`<div class="host"><div class="hh">${icon("tree")} ${esc(h.address)}
     ${h.hostnames.map(n=>`<span class="chip">${esc(n)}</span>`).join(" ")}</div>
-    <table><tbody>${h.services.map(s=>`<tr><td style="width:96px">${s.port}/${s.proto}</td>
+    <table><tbody>${h.services.map(s=>`<tr><td style="width:96px">${esc(s.port)}/${esc(s.proto)}</td>
       <td>${esc(s.service||"")}</td><td class="muted">${esc([s.product,s.version].filter(Boolean).join(" "))}</td></tr>`).join("")}</tbody></table></div>`).join("")
     :`<div class="empty">no hosts yet — run nmap / masscan</div>`;
 
@@ -895,7 +895,7 @@ async function refresh(){
     :`<div class="empty">no validated credentials — run netexec or import secretsdump / Responder</div>`;
 
   $("vulns").innerHTML=w.vulnerabilities.length?`<table><thead><tr><th>CVE</th><th>CVSS</th><th>title</th><th>host</th><th>service</th></tr></thead><tbody>
-    ${w.vulnerabilities.map(x=>`<tr><td>${esc(x.cve)}</td><td class="${x.cvss>=9?'critical':x.cvss>=7?'high':'medium'}" style="font-weight:700">${x.cvss??''}</td>
+    ${w.vulnerabilities.map(x=>`<tr><td>${esc(x.cve)}</td><td class="${x.cvss>=9?'critical':x.cvss>=7?'high':'medium'}" style="font-weight:700">${esc(x.cvss)}</td>
       <td>${esc(x.title||'')}</td><td>${esc(x.host||'')}</td><td class="muted">${esc(x.service||'')}</td></tr>`).join("")}</tbody></table>`
     :`<div class="empty">run nmap, then Correlate — or import a scan</div>`;
 
@@ -937,7 +937,7 @@ async function refresh(){
     ${at.techniques.map(x=>`<tr><td class="muted">${esc(x.tactic)}</td><td>${esc(x.id)}</td><td>${esc(x.name)}</td><td class="num">${x.count}</td></tr>`).join("")}</tbody></table>`
     :`<div class="empty">no techniques mapped yet — run tools / ingest AD</div>`;
 
-  $("timeline").innerHTML=t.map(e=>`<div class="le ${e.kind}"><span class="mg">${esc(e.message)}</span><span class="tm">${e.created_at}</span></div>`).join("")||`<div class="empty">nothing yet</div>`;
+  $("timeline").innerHTML=t.map(e=>`<div class="le ${esc(e.kind)}"><span class="mg">${esc(e.message)}</span><span class="tm">${esc(e.created_at)}</span></div>`).join("")||`<div class="empty">nothing yet</div>`;
 
   setCt("recon",w.hosts.length);setCt("findings",totalF);setCt("vuln",w.vulnerabilities.length);
   setCt("web",(w.endpoints||[]).length);setCt("foothold",w.credentials.length);

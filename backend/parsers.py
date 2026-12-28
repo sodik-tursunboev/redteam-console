@@ -630,6 +630,16 @@ def parse_arjun(data: str) -> list[dict]:
     return out
 
 
+def _score(value) -> float | None:
+    """A CVSS score as a number, or None. The column would keep text or infinity as it is, and then the
+    page shows markup, and the workspace and the report fail to open."""
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return None
+    return score if 0 <= score <= 10 else None
+
+
 def parse_nessus(data: str) -> list[dict]:
     """Nessus .nessus XML -> vulnerability dicts (one per CVE; info items dropped).
 
@@ -646,11 +656,7 @@ def parse_nessus(data: str) -> list[dict]:
         for item in rh.findall("ReportItem"):
             if (item.get("severity") or "0") == "0":        # skip informational
                 continue
-            score = item.findtext("cvss3_base_score") or item.findtext("cvss_base_score")
-            try:
-                cvss = float(score) if score else None
-            except ValueError:
-                cvss = None
+            cvss = _score(item.findtext("cvss3_base_score")) or _score(item.findtext("cvss_base_score"))
             port, svc = item.get("port"), item.get("svc_name")
             service = f"{port}/{svc}" if port and port != "0" else svc
             cves = [c.text for c in item.findall("cve") if c.text] or [f"NESSUS-{item.get('pluginID')}"]
@@ -932,7 +938,7 @@ def parse_trivy(data: str) -> list[dict]:
                 continue
             cvss = None
             for src in (v.get("CVSS") or {}).values():
-                cvss = (src or {}).get("V3Score") or (src or {}).get("V2Score")
+                cvss = _score((src or {}).get("V3Score")) or _score((src or {}).get("V2Score"))
                 if cvss:
                     break
             if cvss is None:
@@ -958,7 +964,7 @@ def parse_grype(data: str) -> list[dict]:
             continue
         cvss = None
         for c in (v.get("cvss") or []):
-            cvss = ((c or {}).get("metrics") or {}).get("baseScore")
+            cvss = _score(((c or {}).get("metrics") or {}).get("baseScore"))
             if cvss:
                 break
         if cvss is None:
