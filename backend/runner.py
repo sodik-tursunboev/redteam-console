@@ -30,8 +30,10 @@ def _nmap_argv(c):
     return ["nmap", "-oX", "-", "-Pn", "-T4", c.target]
 
 
+# A target can answer with a redirect to a host that nobody checked. Most tools here only report it;
+# nuclei, whatweb, sqlmap and arjun follow it unless told otherwise, so they are told otherwise.
 def _nuclei_argv(c):
-    return ["nuclei", "-jsonl", "-silent", "-u", c.target]
+    return ["nuclei", "-jsonl", "-silent", "-dr", "-u", c.target]
 
 
 def _ffuf_argv(c):
@@ -49,7 +51,7 @@ def _httpx_argv(c):
 
 
 def _whatweb_argv(c):
-    return ["whatweb", "--log-json=-", c.target]
+    return ["whatweb", "--log-json=-", "--follow-redirect=same-site", c.target]
 
 
 def _subfinder_argv(c):
@@ -115,19 +117,21 @@ TOOLS = {
     "wpscan":  {"bin": "wpscan", "argv": lambda c: ["wpscan", "--url", c.target, "--format", "json"],
                 "read": "stdout", "phase": "web", "parse": parsers.parse_wpscan,
                 "sample": "wpscan_sample.json", "kind": "findings"},
-    "sqlmap":  {"bin": "sqlmap", "argv": lambda c: ["sqlmap", "-u", c.target, "--batch"],
+    "sqlmap":  {"bin": "sqlmap", "argv": lambda c: ["sqlmap", "-u", c.target, "--batch", "--ignore-redirects"],
                 "read": "stdout", "phase": "web", "risk": "WRITE", "parse": parsers.parse_sqlmap,
                 "sample": "sqlmap_sample.txt", "kind": "findings"},
     "dalfox":  {"bin": "dalfox", "argv": lambda c: ["dalfox", "url", c.target, "--format", "jsonl"],
                 "read": "stdout", "phase": "web", "risk": "WRITE", "parse": parsers.parse_dalfox,
                 "sample": "dalfox_sample.jsonl", "kind": "findings"},
-    "arjun":   {"bin": "arjun", "argv": lambda c: ["arjun", "-u", c.target, "-oJ", "/dev/stdout"],
+    "arjun":   {"bin": "arjun", "argv": lambda c: ["arjun", "-u", c.target, "--disable-redirects", "-oJ", "/dev/stdout"],
                 "read": "stdout", "phase": "web", "parse": parsers.parse_arjun,
                 "sample": "arjun_sample.json", "kind": "endpoints"},
     "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold",
                 "parse": parsers.parse_netexec,      "sample": "netexec_sample.txt", "kind": "creds"},
-    # Wave F: credential / AD-depth. kerbrute spray is WRITE (lockout risk).
-    "kerbrute": {"bin": "kerbrute", "argv": lambda c: ["kerbrute", "passwordspray", "-d", c.target, "users.txt", "Spring2026!"],
+    # Wave F: credential / AD-depth. kerbrute spray is WRITE (lockout risk). Without --dc it would
+    # ask DNS for a domain controller and spray that one, unchecked.
+    "kerbrute": {"bin": "kerbrute", "argv": lambda c: ["kerbrute", "passwordspray", "--dc", c.target, "-d", c.target,
+                                                       "users.txt", "Spring2026!"],
                  "read": "stdout", "phase": "foothold", "risk": "WRITE", "parse": parsers.parse_kerbrute,
                  "sample": "kerbrute_sample.txt", "kind": "creds"},
     "getuserspns": {"bin": "GetUserSPNs.py", "argv": lambda c: ["GetUserSPNs.py", "-request", "-dc-host", c.target],
