@@ -1,0 +1,103 @@
+"""Intel engine: scope, host matching, attack-path edges, version ranges, ATT&CK ids.
+Run: python tests/test_state_intel.py."""
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BACKEND = os.path.dirname(HERE)
+sys.path.insert(0, BACKEND)
+import attackpaths  # noqa: E402
+import intel  # noqa: E402
+
+
+def _host(address, *ports, names=()):
+    return {"address": address, "hostnames": list(names),
+            "services": [{"port": p, "proto": "tcp", "service": None} for p in ports]}
+
+
+def _run(scope, hosts=(), nodes=(), edges=(), **ws):
+    paths = attackpaths.find_paths(edges, [n["name"] for n in nodes if n["owned"]],
+                                   [n["name"] for n in nodes if n["high_value"]])
+    base = {"hosts": list(hosts), "findings": [], "credentials": [], "vulnerabilities": [], "endpoints": []}
+    return intel.analyze({**base, **ws}, list(edges), paths, list(nodes), scope)
+
+
+def _do(res):
+    return "\n".join(m["action"] for m in res["moves"])
+
+
+def check_scope():
+    """Nothing is suggested that the scope gate would refuse."""
+    hosts = [_host("10.0.0.5", 22, 80, 445), _host("10.0.0.1", 22, 80, 445),            # .1 is excluded
+             _host("8.8.8.8", 22, 80, 445),                                             # never in scope
+             _host("10.0.0.6", 445, names=["vpn.acme.test"]),                           # excluded by name
+             _host("172.16.0.9", 80, names=["app.acme.test"])]                          # in scope by name
+    scope = ["10.0.0.0/24", "*.acme.test", "!10.0.0.1", "!vpn.acme.test"]
+    cred = {"username": "bob", "host": "10.0.0.9", "protocol": "smb", "admin": 1, "tool": "netexec"}
+    vulns = [{"cve": f"CVE-{h['address']}", "cvss": 9.8, "host": h["address"]} for h in hosts]
+    vulns.append({"cve": "CVE-IMG", "cvss": 9.8, "host": "acme/web:1.4 (debian 12)", "service": "openssl 3.0"})
+    res = _run(scope, hosts, credentials=[cred], vulnerabilities=vulns)
+    for m in res["moves"]:
+        if m["category"] != "exposure":
+            for bad in ("10.0.0.1 ", "10.0.0.1.", "10.0.0.1,", "8.8.8.8", "10.0.0.6", "vpn.", "172.16.0.9"):
+                assert bad not in m["action"] + " ", (bad, m)
+        elif "CVE-10.0.0.5" in m["title"] or "CVE-172" in m["title"]:
+            assert m["action"].startswith("Validate"), m
+        else:
+            assert "do not test it" in m["action"], m
+    assert "netexec smb against: 10.0.0.5 " in _do(res) and "against app.acme.test" in _do(res)
+    assert {h["host"]: h["in_scope"] for h in res["hosts"]} == {
+        "10.0.0.5": True, "10.0.0.1": False, "8.8.8.8": False, "10.0.0.6": False, "172.16.0.9": True}
+    # no scope, or an exclusion nobody can read: the gate refuses everything, so nothing is suggested
+    for closed in ([], ["10.0.0.0/24", "!10.0.0.*"]):
+        assert not [m for m in _run(closed, hosts, credentials=[{**cred, "admin": 0}])["moves"]]
+
+    # an attack path through an excluded machine is reported, not recommended
+    nodes = [{"name": "BOB@ACME.TEST", "owned": 1, "high_value": 0}, {"name": "DC01.ACME.TEST", "owned": 0, "high_value": 1}]
+    edges = [("BOB@ACME.TEST", "DC01.ACME.TEST", "AllowedToAct")]
+    walk = lambda sc, *h: _do(_run(sc, h, nodes, edges))
+    assert walk(["10.0.0.0/24"]).startswith("Walk the chain")
+    assert walk(["10.0.0.0/24", "!dc01.acme.test"]).startswith("Do not walk it: DC01.ACME.TEST")
+    assert "Do not walk it" in walk(["10.0.0.0/24", "!10.0.0.2"], _host("10.0.0.2", names=["dc01.acme.test"]))
+
+
+def check_host_match():
+    """10.0.0.1 is not 10.0.0.10, and web01 of one domain is not web01 of another."""
+    same = intel._toks(_host("10.0.0.1", names=["web01.acme.test", "db"]))
+    for field, want in (("10.0.0.1", True), ("10.0.0.10", False), ("110.0.0.1", False), ("http://10.0.0.1:8080/x", True),
+                        ("http://10.0.0.10/?u=10.0.0.1", False), ("web01.acme.test/10.0.0.99", True), ("10.0.0.1:443", True),
+                        ("WEB01", True), ("web01.acme.test", True), ("web01.other.test", False), ("web0", False),
+                        ("db.acme.test", True), ("mydb", False), ("10.0.0.9", False), (None, False), ("", False)):
+        assert bool(intel._refs(field) & same) is want, field
+    v6 = intel._toks(_host("2001:db8::1"))
+    assert intel._refs("http://[2001:db8::1]:80/") & v6 and not intel._refs("2001:db8::10") & v6
+
+    # a finding on .10 must not hide that .1 was never looked at, nor a login on .10 count for .1
+    res = _run(["10.0.0.0/24"], [_host("10.0.0.1", 22), _host("10.0.0.10", 22)],
+               findings=[{"tool": "sshaudit", "name": "x", "severity": "high", "host": "10.0.0.10"}],
+               credentials=[{"username": "bob", "host": "10.0.0.10", "protocol": "ssh", "admin": 0}],
+               vulnerabilities=[{"cve": "CVE-1", "cvss": 9.8, "host": "10.0.0.1"}])
+    assert "Run ssh-audit against 10.0.0.1." in _do(res) and "ssh-audit against 10.0.0.10" not in _do(res)
+    assert "already hold" not in next(m["rationale"] for m in res["moves"] if "CVE-1" in m["title"])
+    risk = {h["host"]: h for h in res["hosts"]}
+    assert not risk["10.0.0.1"]["foothold"] and risk["10.0.0.1"]["findings"] == 0 and risk["10.0.0.10"]["foothold"]
+
+
+def check_speed():
+    """A big engagement must not freeze the console: this runs on every refresh."""
+    hosts = [_host(f"10.0.{i // 250}.{i % 250}", 22, 80, 445, names=[f"h{i}.acme.test"]) for i in range(1000)]
+    findings = [{"tool": "nuclei", "name": "x", "severity": "low", "host": f"http://h{i % 1000}.acme.test/{i}"}
+                for i in range(10000)]
+    vulns = [{"cve": f"CVE-{i}", "cvss": 8, "host": hosts[i % 1000]["address"]} for i in range(3000)]
+    t = time.perf_counter()
+    res = _run(["10.0.0.0/16"], hosts, findings=findings, vulnerabilities=vulns)
+    took = time.perf_counter() - t
+    assert took < 5 and res["hosts"][0]["findings"] == 10, took
+
+
+if __name__ == "__main__":
+    check_scope()
+    check_host_match()
+    check_speed()
+    print("test_state_intel: all passed")
