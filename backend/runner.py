@@ -26,6 +26,7 @@ from types import SimpleNamespace
 import db
 import parsers
 import scope
+import webimport
 
 SAMPLES = os.path.join(os.path.dirname(__file__), "samples")
 
@@ -339,14 +340,13 @@ def _store(conn, eid: int, tool: str, kind: str, parsed: list[dict]) -> str:
         admins = sum(1 for c in valid if c.get("admin"))
         for c in valid:
             db.add_credential(conn, eid, c, tool)
-            label = ((c.get("domain") + "\\") if c.get("domain") else "") + c["user"]
-            db.add_finding(conn, eid, tool, {
-                "name": f"valid credential: {label}",
-                "severity": "high" if c.get("admin") else "medium",
-                "host": c.get("host"),
-                "matched_at": f"{c.get('protocol')}" + (" · admin access" if c.get("admin") else ""),
-                "template": None,
-            })
+        webimport.store_findings(conn, eid, tool, [{
+            "name": "valid credential: " + ((c.get("domain") + "\\") if c.get("domain") else "") + c["user"],
+            "severity": "high" if c.get("admin") else "medium",
+            "host": c.get("host"),
+            "matched_at": f"{c.get('protocol')}" + (" · admin access" if c.get("admin") else ""),
+            "template": None,
+        } for c in valid])
         summary = f"{len(valid)} valid credentials ({admins} admin)"  # no passwords in the summary
     elif kind == "loot":
         for it in parsed:
@@ -357,9 +357,8 @@ def _store(conn, eid: int, tool: str, kind: str, parsed: list[dict]) -> str:
             db.upsert_endpoint(conn, eid, ep)
         summary = f"{len(parsed)} endpoints"
     else:
-        for f in parsed:
-            db.add_finding(conn, eid, tool, f)
-        summary = f"{len(parsed)} findings"
+        new = webimport.store_findings(conn, eid, tool, parsed)
+        summary = f"{len(parsed)} findings{webimport.known_note(len(parsed), new)}"
     return summary
 
 

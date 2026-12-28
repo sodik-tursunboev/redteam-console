@@ -163,8 +163,10 @@ def new_engagement(body: NewEngagement):
         raise HTTPException(400, f"cannot read these scope entries: {', '.join(bad)}. "
                                  "Use an IP, 10.0.0.0/24, 10.0.0.1-20, a hostname or *.example.com, "
                                  "with ! in front to exclude")
-    eid = db.create_engagement(conn, body.name, body.scope)
-    db.add_event(conn, eid, "INFO", f"engagement created with {len(body.scope)} scope entries")
+    with conn.transaction():
+        eid = db.create_engagement(conn, body.name, body.scope)
+        # the scope itself, so that a later change in the database does not match the hash chain any more
+        db.add_event(conn, eid, "INFO", f"engagement created with scope: {', '.join(body.scope) or 'none'}")
     return db.get_engagement(conn, eid)
 
 
@@ -295,10 +297,10 @@ def correlate(eid: int):
     if not db.get_engagement(conn, eid):
         raise HTTPException(404, "no such engagement")
     vulns = vulnmap.correlate(db.get_services(conn, eid))
-    for v in vulns:
-        db.add_vulnerability(conn, eid, v)
-    conn.commit()
-    db.add_event(conn, eid, "INFO", f"CVE correlation: {len(vulns)} known vulnerabilities matched")
+    with conn.transaction():
+        for v in vulns:
+            db.add_vulnerability(conn, eid, v)
+        db.add_event(conn, eid, "INFO", f"CVE correlation: {len(vulns)} known vulnerabilities matched")
     return {"matched": len(vulns), "vulnerabilities": db.get_workspace(conn, eid)["vulnerabilities"]}
 
 

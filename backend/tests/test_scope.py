@@ -150,7 +150,7 @@ def check_runner():
     runner.db = SimpleNamespace(add_event=lambda conn, eid, kind, text: events.append((kind, text)))
     runner.TOOLS = {name: {**spec, "parse": lambda raw: []} for name, spec in runner.TOOLS.items()}
     eng = {"id": 1, "scope": ["10.0.0.0/24", "*.acme.test", "!10.0.0.1", "!vpn.acme.test"]}
-    conn = SimpleNamespace(transaction=contextlib.nullcontext)
+    conn = SimpleNamespace(transaction=contextlib.nullcontext, execute=lambda *_: [])
 
     def go(tool, target, eng=eng, **kw):
         launched.clear()
