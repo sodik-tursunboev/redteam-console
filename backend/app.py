@@ -408,13 +408,14 @@ def _cell(value) -> str:
 def export_csv(eid: int):
     if not db.get_engagement(conn, eid):
         raise HTTPException(404, "no such engagement")
+    demo = "-with-demo-data" if any("(sample)" in t["message"] for t in db.get_timeline(conn, eid)) else ""
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["severity", "finding", "tool", "host", "detail"])
     for f in db.get_workspace(conn, eid)["findings"]:
         w.writerow([_cell(f.get(k)) for k in ("severity", "name", "tool", "host", "detail")])
     return Response(buf.getvalue(), media_type="text/csv",
-                    headers={"Content-Disposition": "attachment; filename=findings.csv"})
+                    headers={"Content-Disposition": f"attachment; filename=findings-{eid}{demo}.csv"})
 
 
 @app.get("/api/engagements/{eid}/report", response_class=HTMLResponse)
@@ -432,6 +433,6 @@ def engagement_report(eid: int):
                           db.get_graph(conn, eid)["nodes"], e["scope"])
     page = report.render_html(e, ws, db.get_timeline(conn, eid), now,
                               paths, persist, techniques,
-                              db.verify_timeline(conn, eid), moves)
+                              db.verify_timeline(conn, eid), moves, adgraph.unnamed(conn, eid))
     # The report is made of text that targets sent and needs no script or outside file, so allow none
     return HTMLResponse(page, headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})

@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- the page shows text that targets sent. Whatever gets through, it cannot call out -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Red-Team Console</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23090b0f'/><path d='M16 3 L29 16 L16 29 L3 16 Z' fill='none' stroke='%23ffb000' stroke-width='2'/><circle cx='16' cy='16' r='5.5' fill='none' stroke='%23ffb000' stroke-width='2'/><circle cx='16' cy='16' r='1.6' fill='%23ffb000'/><path d='M16 6.5v3M16 22.5v3M6.5 16h3M22.5 16h3' stroke='%23ffb000' stroke-width='2'/></svg>">
 <style>
@@ -82,6 +84,8 @@
   .inner{max-width:1200px;padding:18px 24px 40px}
 
   /* ───── scope + chain strips ───── */
+  .note{display:flex;align-items:center;gap:9px;margin:12px 24px 0;padding:10px 14px;border:1px solid var(--red);
+    color:var(--red);font-size:12px} .note .ic{flex:none;font-size:15px}
   .scopestrip{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 24px;
     border-bottom:1px solid var(--line);background:var(--panel)}
   .scopestrip h1{font-size:16px;font-weight:700;letter-spacing:.4px;margin:0}
@@ -404,9 +408,15 @@ function showPhase(p){
   $("main")&&$("main").scrollTo(0,0);
 }
 
+let selTurn=0;
 async function select(id){
-  active=id;phase="intel";await loadList();
-  const e=await api("/engagements/"+id);
+  const turn=++selTurn;let e;
+  try{e=await api("/engagements/"+id);}catch(err){toast(esc(err.message),false);loadList();return;}
+  if(turn!==selTurn)return;   // another one was picked meanwhile
+  // from here on nothing of the previous engagement may be left on the page
+  active=id;phase="intel";lastE=e;lastW=lastPr=lastVerify=lastIntel=null;lastT=[];lastAp={paths:[]};aiReady=false;
+  if(graph3d){try{graph3d._destructor();}catch(x){}graph3d=null;}
+  $("status").innerHTML="";loadList();
   const inc=e.scope.filter(s=>!s.trim().startsWith("!")), exc=e.scope.filter(s=>s.trim().startsWith("!"));
   const scopeChips=(inc.map(s=>`<span class="schip">${esc(s)}</span>`).join("")||`<span class="dim">no scope</span>`)+
     (exc.length?`<span class="slabel" style="margin-left:6px">excluded</span>`+
@@ -430,6 +440,7 @@ async function select(id){
       <span class="slabel">targets</span>${scopeChips}
     </div>
     <div class="chain" id="chainstrip"></div>
+    <div id="notice"></div>
     <div class="inner">
 
       <div data-panel data-phase="intel">
@@ -468,7 +479,7 @@ async function select(id){
 
       <div data-panel data-phase="recon" class="hide">
         <div class="phead">${icon("recon")}<h2>Recon &amp; scanning</h2><span class="tag">live · scope-gated</span></div>
-        <p class="psub">Orchestrate a tool against an in-scope target. Sample mode replays saved output so it runs with no tools installed; untick for a live run.</p>
+        <p class="psub">Orchestrate a tool against an in-scope target. Sample mode replays bundled demo output and marks it as such; untick it for a live run, and to import your own files.</p>
         <div class="block"><div class="sec">${icon("run")} Run tool</div><div class="pad">
           <div class="row mb">
             <select class="in" id="tool" style="min-width:180px">
@@ -534,7 +545,7 @@ async function select(id){
 
       <div data-panel data-phase="foothold" class="hide">
         <div class="phead">${icon("key")}<h2>Foothold &amp; credentials</h2><span class="tag">identity only</span></div>
-        <p class="psub">Validated credentials — which account works where. No passwords or hashes are ever stored. A validated account becomes an owned graph node and an attack-path start point.</p>
+        <p class="psub">Which account works where. Captured and dumped accounts are listed too, but were not tested. No passwords or hashes are ever stored. A validated account becomes an owned graph node and an attack-path start point.</p>
         <div class="block"><div class="sec">${icon("cred")} Credential imports
           <span class="act">
             <button class="btn sm" onclick="ingestWeb('secretsdump')">${icon("download")} secretsdump</button>
@@ -548,8 +559,8 @@ async function select(id){
         <p class="psub">AD collection and ADCS abuse, ingested as a graph. Owned principals (from validated credentials) seed BFS attack paths to high-value targets.</p>
         <div class="block"><div class="sec">${icon("graph")} Identity graph
           <span class="act">
-            <button class="btn sm" onclick="ingestSample()">${icon("download")} Sample AD</button>
-            <button class="btn sm" onclick="ingestCertipy()">${icon("download")} ADCS</button>
+            <button class="btn sm" onclick="ingest('bloodhound')">${icon("download")} SharpHound</button>
+            <button class="btn sm" onclick="ingest('certipy')">${icon("download")} ADCS</button>
             <button class="btn sm" onclick="ingestWeb('ldapdomaindump')">${icon("download")} ldapdomaindump</button>
             <button class="btn sm" onclick="ingestWeb('pingcastle')">${icon("download")} PingCastle</button>
           </span></div>
@@ -611,7 +622,7 @@ async function select(id){
 
       <div data-panel data-phase="timeline" class="hide">
         <div class="phead">${icon("timeline")}<h2>Timeline</h2><span class="tag">tamper-evident</span></div>
-        <p class="psub">An append-only, hash-chained log of every action. Use “Verify” to prove it has not been altered.</p>
+        <p class="psub">An append-only, hash-chained log of every action. “Verify” finds events that were changed afterwards. Someone who can write to the database can also rebuild the whole chain, so compare the head hash with a report that is kept elsewhere.</p>
         <div class="block"><div class="log" id="timeline" style="padding:8px 0"></div></div>
       </div>
     </div>`;
@@ -619,37 +630,49 @@ async function select(id){
   refresh();
 }
 
+// Demo data goes into the same workspace as real results and cannot be taken out again
+const isDemo=t=>t.some(e=>e.message.includes("(sample)"));
+const demoOk=()=>isDemo(lastT)||confirm("Sample mode is on: this puts bundled demo data into the engagement, for good.\n\nUntick 'sample' on the Recon page to run tools live or import your own files.");
+
 async function runTool(){
+  if($("sample").checked&&!demoOk())return;
   const body={tool:$("tool").value,target:$("target").value.trim(),use_sample:$("sample").checked,
     wordlist:$("wordlist").value.trim()||null,creds:$("creds").value.trim()||null,
     protocol:$("proto").value||null,approved:$("approve").checked};
+  $("approve").checked=false;   // one tick approves one run
   try{const r=await api(`/engagements/${active}/run`,{method:"POST",
     headers:{"content-type":"application/json"},body:JSON.stringify(body)});
     toast(`${esc(r.tool)} (${esc(r.source)}) — ${esc(r.summary)}`,true);
   }catch(e){toast(esc(e.message),false);}
   refresh();
 }
-async function ingest(kind){
-  try{const c=await api(`/engagements/${active}/ingest`,{method:"POST",
-    headers:{"content-type":"application/json"},body:JSON.stringify({kind,source:"sample"})});
-    toast(kind==="certipy"?`ADCS: ${c.edges_added} ESC edges, ${c.findings_added} findings`
-      :`AD graph: ${c.nodes} nodes, ${c.edges} edges, ${c.owned} owned, ${c.high_value} high-value`,true);
-  }catch(e){toast(esc(e.message),false);}
+// the operator's own export. Windows tools write UTF-16, and SharpHound one file per object type
+const pickFiles=()=>new Promise(done=>{const f=document.createElement("input");f.type="file";f.multiple=true;
+  f.oncancel=()=>done([]);
+  f.onchange=()=>done(Promise.all([...f.files].map(async x=>{const b=await x.arrayBuffer(),u=new Uint8Array(b);
+    const enc=u[0]===255&&u[1]===254?"utf-16le":u[0]===254&&u[1]===255?"utf-16be":"utf-8";
+    return {file:x.name,content:new TextDecoder(enc).decode(b)};})));
+  f.click();});
+async function sendImport(kind,say){
+  const id=active,demo=$("sample").checked;
+  if(demo&&!demoOk())return;
+  const files=demo?[{file:"demo data (sample)",source:"sample"}]:await pickFiles();
+  for(const {file,...src} of files){
+    try{const r=await api(`/engagements/${id}/ingest`,{method:"POST",
+      headers:{"content-type":"application/json"},body:JSON.stringify({kind,...src})});
+      toast(`${esc(file)}: ${say(r)}`,true);
+    }catch(e){toast(`${esc(file)}: ${esc(e.message)}`,false);}
+  }
   refresh();
 }
-const ingestSample=()=>ingest("bloodhound");
-const ingestCertipy=()=>ingest("certipy");
-async function ingestWeb(kind){
-  try{const r=await api(`/engagements/${active}/ingest`,{method:"POST",
-    headers:{"content-type":"application/json"},body:JSON.stringify({kind,source:"sample"})});
+const ingest=kind=>sendImport(kind,c=>kind==="certipy"?`ADCS: ${c.edges_added} ESC edges, ${c.findings_added} findings`
+  :`AD graph: ${c.nodes} nodes, ${c.edges} edges, ${c.owned} owned, ${c.high_value} high-value`);
+const ingestWeb=kind=>sendImport(kind,r=>{
     const n=kind==="openapi"?r.endpoints_added+" endpoints"
       :(kind==="nessus"||kind==="trivy"||kind==="grype")?r.vulns_added+" vulnerabilities"
       :(kind==="secretsdump"||kind==="responder")?r.credentials_added+" accounts"
-      :kind==="msfloot"?r.loot_added+" loot items":r.findings_added+" findings";
-    toast(`${n} imported`,true);
-  }catch(e){toast(esc(e.message),false);}
-  refresh();
-}
+      :kind==="msfloot"?r.loot_added+" loot items":r.findings_added+" new findings";
+    return `${n} imported`;});
 async function logPersist(){
   const mechanism=$("p_mech").value.trim();if(!mechanism)return;
   try{await api(`/engagements/${active}/persistence`,{method:"POST",headers:{"content-type":"application/json"},
@@ -658,7 +681,7 @@ async function logPersist(){
   }catch(e){toast(esc(e.message),false);}
   refresh();
 }
-async function markRemoved(pid){await api(`/engagements/${active}/persistence/${pid}/removed`,{method:"POST"}).catch(()=>{});refresh();}
+async function markRemoved(pid){await api(`/engagements/${active}/persistence/${pid}/removed`,{method:"POST"}).catch(e=>toast(esc(e.message),false));refresh();}
 async function logLoot(){
   const name=$("l_name").value.trim();if(!name)return;
   try{await api(`/engagements/${active}/loot`,{method:"POST",headers:{"content-type":"application/json"},
@@ -675,7 +698,7 @@ async function correlate(){
 }
 async function verifyLog(id){
   try{const v=await api(`/engagements/${id}/verify`);
-    v.ok?toast(`timeline VERIFIED — ${v.length} events, head ${esc((v.head||"").slice(0,16))}…`,true)
+    v.ok?toast(`timeline chain is intact — ${v.length} events, head ${esc((v.head||"").slice(0,16))}…`,true)
         :toast(`timeline BROKEN at event ${v.broken_at} — the log was altered`,false);
   }catch(e){toast(esc(e.message),false);}
 }
@@ -707,17 +730,18 @@ async function aiInit(){
   $("ai-suggest").innerHTML=sugg.map(s=>`<button class="btn sm" onclick="$('ai-q').value='${s.replace(/'/g,"\\'")}';aiAsk()">${esc(s)}</button>`).join("");
 }
 async function aiAsk(){
-  const q=$("ai-q").value.trim(); if(!q)return;
+  const q=$("ai-q").value.trim(), id=active; if(!q)return;
   const btn=$("ai-ask"); btn.disabled=true; btn.innerHTML=`${icon("spinner")} Thinking…`;
   btn.querySelector(".ic").classList.add("spin");
   $("ai-ans-wrap").classList.remove("hide"); $("ai-ans").textContent="Querying the local model…";
   try{
-    const r=await api(`/engagements/${active}/ai`,{method:"POST",headers:{"content-type":"application/json"},
+    const r=await api(`/engagements/${id}/ai`,{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({question:q,model:$("ai-model").value||null})});
+    if(id!==active)return;   // the answer is about the engagement that was open before
     $("ai-ans").textContent=r.answer||"(the model returned an empty response)";
     const g=r.grounded_on;
     $("ai-ans-model").textContent=`${r.model}${g?` · grounded on posture ${g.posture}, ${g.moves} moves, ${g.findings} findings, ${g.credentials} creds`:""}`;
-  }catch(e){ $("ai-ans").innerHTML=`<span class="err">${icon("x")} ${esc(e.message)}</span>`; }
+  }catch(e){ if(id!==active)return; $("ai-ans").innerHTML=`<span class="err">${icon("x")} ${esc(e.message)}</span>`; }
   btn.disabled=false; btn.innerHTML=`${icon("bolt")} Ask`;
 }
 
@@ -727,11 +751,12 @@ let graph3d=null;
 const nodeColor=n=> n.owned?"#ffd23f" : n.hv?"#ff5b5b" : n.ntype==="Group"?"#e6c07b" : n.ntype==="Computer"?"#7fc08b" : "#5a86b0";
 async function drawGraph(ap){
   const cont=$("cy"); if(!cont||typeof ForceGraph3D==="undefined") return;
-  const g=await api(`/engagements/${active}/graph`).catch(()=>({nodes:[],edges:[]}));
+  const id=active, g=await api(`/engagements/${id}/graph`).catch(()=>({nodes:[],edges:[]}));
+  if(id!==active)return;
   if(graph3d && !cont.querySelector("canvas")) graph3d=null;            // panel was rebuilt → stale instance
   if(!g.nodes.length&&!g.edges.length){
     if(graph3d){ try{graph3d._destructor();}catch(e){} graph3d=null; }
-    cont.innerHTML='<div class="placeholder" style="height:100%">'+icon("graph")+'<div class="k">no graph — import Sample AD</div></div>'; return;
+    cont.innerHTML='<div class="placeholder" style="height:100%">'+icon("graph")+'<div class="k">no graph — import SharpHound data</div></div>'; return;
   }
   const pe=new Set();
   (ap.paths||[]).forEach(p=>{for(let i=1;i<p.path.length;i+=2)pe.add(p.path[i-1]+"|"+p.path[i]+"|"+p.path[i+1]);});
@@ -808,14 +833,14 @@ function renderIntel(res){
   setCt("intel",res.moves.filter(m=>m.severity==="critical"||m.severity==="high").length);
 }
 
-let lastW=null,lastPr=null,lastVerify=null;
+let lastW=null,lastPr=null,lastVerify=null,lastT=[];
 
 function renderStatus(w,pr,v){
   if(!w)return;
   const svc=w.hosts.reduce((a,h)=>a+h.services.length,0);
   const admins=w.credentials.filter(c=>c.admin).length;
   const live=$("sample")&&!$("sample").checked;
-  const chainWarn = v && v.ok===false;
+  const chain = v&&v.ok===true?"OK" : v&&v.ok===false?"▲ BROKEN" : "▲ NOT CHECKED";
   $("status").innerHTML=`
     <div class="st"><span class="led"></span> ${live?'<span class="amber">LIVE</span>':'READY'}</div>
     <div class="st"><span class="k">ENG</span> ${esc((lastE&&lastE.name)||"")} <span class="amber">#${active}</span></div>
@@ -824,7 +849,7 @@ function renderStatus(w,pr,v){
     <div class="st"><span class="k">FIND</span> ${w.findings.length}</div>
     <div class="st"><span class="k">CREDS</span> ${w.credentials.length}/${admins}a</div>
     <div class="st"><span class="k">MODE</span> ${live?'<span class="amber">LIVE FIRE</span>':'SAMPLE'}</div>
-    <div class="st ${chainWarn?'warn':''}"><span class="k">CHAIN</span> ${chainWarn?'▲ BROKEN':'OK'}</div>
+    <div class="st ${chain==='OK'?'':'warn'}"><span class="k">CHAIN</span> ${chain}</div>
     ${lastIntel?`<div class="st"><span class="k">MOVES</span> <span class="amber">${lastIntel.summary.moves}</span></div>`:""}
     ${pr&&pr.overdue?`<div class="st warn"><span class="led"></span> ${pr.overdue} CLEANUP OVERDUE</div>`:""}
     <div class="grow"></div>
@@ -844,16 +869,24 @@ function renderChain(w,pr,ap){
       <span class="led"></span><span class="num">${num}</span><span class="nmc">${label}</span></div>`).join("");
 }
 
+let refTurn=0;
 async function refresh(){
+  const id=active,turn=++refTurn,failed=[];
+  const part=(what,path,empty)=>api(`/engagements/${id}/${path}`).catch(()=>{failed.push(what);return empty;});
   const [w,t,ap,pr,at,v,ig]=await Promise.all([
-    api(`/engagements/${active}/workspace`),api(`/engagements/${active}/timeline`),
-    api(`/engagements/${active}/attack-paths`).catch(()=>({paths:[],graph:{nodes:0}})),
-    api(`/engagements/${active}/persistence`).catch(()=>({items:[],outstanding:0})),
-    api(`/engagements/${active}/attack`).catch(()=>({techniques:[]})),
-    api(`/engagements/${active}/verify`).catch(()=>({ok:true})),
-    api(`/engagements/${active}/intel`).catch(()=>null)]);
+    part("workspace","workspace",null),part("timeline","timeline",[]),
+    part("attack paths","attack-paths",{paths:[],graph:{nodes:0}}),
+    part("persistence items","persistence",{items:[],outstanding:0}),
+    part("ATT&CK techniques","attack",{techniques:[]}),
+    part("timeline check","verify",null),
+    part("recommendations","intel",null)]);
+  if(id!==active||turn!==refTurn)return;   // an answer for another engagement, or an older one
+  // a part that did not load looks like "nothing there", so say it
+  $("notice").innerHTML=(isDemo(t)?`<div class="note">${icon("warn")}<span><b>Contains demo data.</b> Some of these results are bundled samples, not from a target. The timeline marks them “(sample)”.</span></div>`:"")+
+    (failed.length?`<div class="note">${icon("warn")}<span><b>Could not load: ${esc(failed.join(", "))}.</b> What this page shows is not complete.</span></div>`:"");
+  if(!w)return;
   if(ig)renderIntel(ig);
-  lastW=w;lastPr=pr;lastVerify=v;lastE=await api("/engagements/"+active).catch(()=>lastE);
+  lastW=w;lastPr=pr;lastVerify=v;lastT=t;
 
   const sev={critical:0,high:0,medium:0,low:0,info:0};
   w.findings.forEach(f=>{const s=f.severity||"info";if(s in sev)sev[s]++;else sev.info++;});
@@ -889,10 +922,13 @@ async function refresh(){
 
   $("findings").innerHTML=totalF?ftable(w.findings):`<div class="empty">no findings yet</div>`;
 
+  // only these tools logged in with the account; the others found its hash or saw it log in
+  const access=c=>["netexec","kerbrute"].includes(c.tool)?(c.admin?tag("high")+' <span class="dim">admin</span>':`<span class="tag t-low">VALID</span>`)
+    :`<span class="tag">${c.tool==="responder"?"CAPTURED":"DUMPED"}</span> <span class="dim">${c.admin?"admin, ":""}not tested</span>`;
   $("creds").innerHTML=w.credentials.length?`<table><thead><tr><th>credential</th><th>host</th><th>proto</th><th>access</th></tr></thead><tbody>
     ${w.credentials.map(c=>`<tr><td>${esc((c.domain?c.domain+"\\":"")+c.username)}</td><td>${esc(c.host||"")}</td>
-      <td>${esc(c.protocol||"")}</td><td>${c.admin?tag("high")+' <span class="dim">admin</span>':`<span class="tag t-low">VALID</span>`}</td></tr>`).join("")}</tbody></table>`
-    :`<div class="empty">no validated credentials — run netexec or import secretsdump / Responder</div>`;
+      <td>${esc(c.protocol||"")}</td><td>${access(c)}</td></tr>`).join("")}</tbody></table>`
+    :`<div class="empty">no credentials — run netexec or import secretsdump / Responder</div>`;
 
   $("vulns").innerHTML=w.vulnerabilities.length?`<table><thead><tr><th>CVE</th><th>CVSS</th><th>title</th><th>host</th><th>service</th></tr></thead><tbody>
     ${w.vulnerabilities.map(x=>`<tr><td>${esc(x.cve)}</td><td class="${x.cvss>=9?'critical':x.cvss>=7?'high':'medium'}" style="font-weight:700">${esc(x.cvss)}</td>
@@ -916,7 +952,8 @@ async function refresh(){
 
   $("paths").innerHTML=(ap.paths&&ap.paths.length)?ap.paths.map(pp=>
     `<div class="le BLOCKED path"><span class="mg">${pp.path.map((x,i)=>i%2===0?`<b>${esc(x)}</b>`:`<span class="muted"> ─${esc(x)}→ </span>`).join("")}</span><span class="tm">${pp.length} hops</span></div>`).join("")
-    :`<div class="empty">no attack paths — validate a credential, then import Sample AD</div>`;
+    :`<div class="empty">no attack paths — validate a credential, then import SharpHound data</div>`+
+      (ap.unnamed?`<div class="empty">this may be incomplete: ${esc(ap.unnamed)} linked object(s) are in files that are not imported yet</div>`:"");
   lastAp=ap;if(phase==="identity")drawGraph(ap);
 
   $("cleanup").innerHTML=pr.outstanding

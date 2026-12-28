@@ -267,7 +267,7 @@ def analyze(ws: dict, edges, paths, nodes, scope) -> dict:
              f"Admin credential '{who.get('username')}' on {who.get('host')} works, but no "
              f"identity graph is loaded — you can't see what it reaches or plan privilege escalation.",
              [f"{who.get('username')} (admin)", who.get("host")],
-             "Run SharpHound with these creds and ingest the collection (Identity / AD → Sample AD / your export).",
+             "Run SharpHound with these creds and ingest the collection (Identity / AD → SharpHound).",
              {"id": "T1087", "name": "Account Discovery"})
 
     # --- E. attack surface discovered but not yet enumerated -----------------

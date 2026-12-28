@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import html
 
+# only these tools logged in with the account. The others found its hash, or saw it log in somewhere
+_PROVED_BY = {"netexec", "kerbrute"}
 _SEV_ORDER = ["critical", "high", "medium", "low", "info", "unknown"]
 _SEV_COLOR = {"critical": "#b11", "high": "#c33", "medium": "#b80",
               "low": "#06c", "info": "#666", "unknown": "#666"}
@@ -17,7 +19,7 @@ _SEV_COLOR = {"critical": "#b11", "high": "#c33", "medium": "#b80",
 def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
                 attack_paths: list[dict] | None = None, persistence: dict | None = None,
                 techniques: list[dict] | None = None, audit: dict | None = None,
-                intel: dict | None = None) -> str:
+                intel: dict | None = None, unnamed: int = 0) -> str:
     e = html.escape
     name = e(eng["name"])
     scope = ", ".join(e(s) for s in eng["scope"]) or "—"
@@ -33,7 +35,7 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
     for h in ws["hosts"]:
         names = " ".join(f"<em>{e(n)}</em>" for n in h["hostnames"])
         svcs = "".join(
-            f"<tr><td>{s['port']}/{e(s['proto'])}</td><td>{e(s.get('service') or '')}</td>"
+            f"<tr><td>{e(str(s['port']))}/{e(s['proto'])}</td><td>{e(s.get('service') or '')}</td>"
             f"<td>{e(' '.join(x for x in [s.get('product'), s.get('version')] if x))}</td></tr>"
             for s in h["services"]) or '<tr><td colspan="3"><i>no open ports</i></td></tr>'
         host_rows.append(
@@ -74,15 +76,23 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
     endpoints_html = (f'<table><tr><th>method</th><th>path</th><th>auth</th><th>params</th><th>source</th></tr>'
                       f'{ep_rows}</table>' if ws.get("endpoints") else "<p><i>None.</i></p>")
 
+    creds = ws.get("credentials", [])
+    proved = sum(1 for c in creds if c.get("tool") in _PROVED_BY)
+
+    def access(c) -> str:
+        if c.get("tool") in _PROVED_BY:
+            return "ADMIN" if c.get("admin") else "valid"
+        return "captured, not tested" if c.get("tool") == "responder" else "dumped, not tested"
+
     cred_rows = "".join(
         f'<tr><td class="mono">{e(((c.get("domain") + chr(92)) if c.get("domain") else "") + c["username"])}</td>'
         f'<td>{e(c.get("host") or "")}</td><td>{e(c.get("protocol") or "")}</td>'
         f'<td><b style="color:{"#b11" if c.get("admin") else "#06c"}">'
-        f'{"ADMIN" if c.get("admin") else "valid"}</b></td><td>{e(c.get("tool") or "")}</td></tr>'
-        for c in ws.get("credentials", []))
+        f'{access(c)}</b></td><td>{e(c.get("tool") or "")}</td></tr>'
+        for c in creds)
     creds_html = (f'<table><tr><th>credential</th><th>host</th><th>proto</th>'
                   f'<th>access</th><th>via</th></tr>{cred_rows}</table>'
-                  if cred_rows else "<p><i>No validated credentials.</i></p>")
+                  if cred_rows else "<p><i>No credentials.</i></p>")
 
     path_rows = []
     for p in (attack_paths or []):
@@ -95,6 +105,9 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
     paths_html = "".join(path_rows) or (
         "<p><i>No attack paths from owned principals. Ingest AD data and validate "
         "credentials to populate this.</i></p>")
+    if unnamed:
+        paths_html += (f"<p><b>This may be incomplete:</b> {unnamed} linked AD object(s) are missing in the "
+                       "imported files, so a path through them is not shown.</p>")
 
     persistence = persistence or {"items": [], "outstanding": 0}
     outstanding = persistence["outstanding"]
@@ -125,11 +138,13 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
     vulns = ws.get("vulnerabilities", [])
     crit_v = sum(1 for v in vulns if (v.get("cvss") or 0) >= 9)
     high_v = sum(1 for v in vulns if 7 <= (v.get("cvss") or 0) < 9)
+    med_v = sum(1 for v in vulns if 4 <= (v.get("cvss") or 0) < 7)
     npaths = len(attack_paths or [])
+    looked = any(ws.get(k) for k in ("hosts", "findings", "vulnerabilities", "endpoints", "credentials"))
     rating = ("Critical" if fsev.get("critical") or crit_v or npaths
               else "High" if fsev.get("high") or high_v
-              else "Medium" if fsev.get("medium") else "Low")
-    rcolor = {"Critical": "#b11", "High": "#c33", "Medium": "#b80", "Low": "#06c"}[rating]
+              else "Medium" if fsev.get("medium") or med_v else "Low" if looked else "Not assessed")
+    rcolor = {"Critical": "#b11", "High": "#c33", "Medium": "#b80", "Low": "#06c", "Not assessed": "#666"}[rating]
     exec_html = (
         f'<p><span style="background:{rcolor};color:#fff;padding:3px 12px;border-radius:6px;font-weight:bold">'
         f'Overall risk: {rating}</span></p><ul>'
@@ -137,7 +152,7 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
         f'({sum(fsev.values())} total)</li>'
         f'<li><b>{crit_v}</b> critical-CVSS vulnerabilities, <b>{len(vulns)}</b> total</li>'
         f'<li><b>{npaths}</b> attack path(s) to high-value targets</li>'
-        f'<li><b>{len(ws.get("credentials", []))}</b> validated credential(s)</li>'
+        f'<li><b>{proved}</b> validated credential(s), <b>{len(creds) - proved}</b> captured or dumped</li>'
         f'<li><b>{len(techniques or [])}</b> MITRE ATT&amp;CK technique(s) observed</li></ul>')
 
     # correlated next moves (the intelligence layer), highest priority first
@@ -164,8 +179,16 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
         f'<div class="ev"><b>{e(t["kind"])}</b> {e(t["message"])} <span class="muted">{e(t["created_at"])}</span></div>'
         for t in timeline) or "<p><i>No activity.</i></p>"
 
+    # Demo data is stored next to real results, so its place is at the top and not only in the timeline
+    demo = [t["message"] for t in timeline if "(sample)" in t["message"]]
+    sample_banner = (
+        '<p style="background:#b11;color:#fff;padding:8px 12px;border-radius:6px"><b>This engagement contains '
+        f'bundled demo data ({len(demo)} sample run(s) or import(s), marked "(sample)" in the timeline). '
+        'It is not from a target. Do not hand this report over as evidence.</b></p>' if demo else "")
+
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>{name} — Engagement Report</title>
 <style>
   body {{ font: 14px/1.5 -apple-system, Segoe UI, Arial, sans-serif; color: #1a1a1a;
@@ -186,6 +209,7 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
 <h1>{name}</h1>
 <div class="meta">Engagement #{eng["id"]} · generated {e(generated_at)}<br>
   <b>Scope:</b> {scope}</div>
+{sample_banner}
 <h2>Executive summary</h2>
 {exec_html}
 <p>{summary or ""}</p>
@@ -200,8 +224,8 @@ def render_html(eng: dict, ws: dict, timeline: list[dict], generated_at: str,
 {loot_html}
 <h2>Web endpoints</h2>
 {endpoints_html}
-<h2>Validated credentials</h2>
-<p class="muted">Passwords are never stored — only which account authenticates where.</p>
+<h2>Credentials</h2>
+<p class="muted">Passwords are never stored — only the account, where it came from, and whether a login was proven.</p>
 {creds_html}
 <h2>AD attack paths</h2>
 <p class="muted">Shortest route from an owned principal to a high-value target.</p>

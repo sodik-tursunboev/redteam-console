@@ -22,6 +22,25 @@ def check_fields_are_escaped():
     assert "\"'\":'&#39;'" in PAGE, "esc() must also cover the single quote"
 
 
+def check_a_failed_call_is_not_good_news():
+    """A failed /verify was shown as OK, and a failed /persistence as nothing planted."""
+    assert "ok:true})" not in PAGE and "NOT CHECKED" in PAGE and "Could not load" in PAGE
+    refresh = PAGE[PAGE.index("async function refresh()"):]
+    assert "${active}" not in refresh.split("if(!w)return;")[0], "refresh() must ask for one engagement only"
+    assert "if(id!==active||turn!==refTurn)return;" in refresh
+
+
+def check_one_tick_approves_one_run():
+    run = PAGE[PAGE.index("async function runTool()"):PAGE.index("async function sendImport")]
+    assert run.index('approved:$("approve").checked') < run.index('$("approve").checked=false') < run.index("await api")
+
+
+def check_the_page_cannot_call_out():
+    policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', PAGE)[1]
+    assert "default-src 'none'" in policy and "connect-src 'self'" in policy and "http" not in policy
+    assert not re.search(r'<script[^>]+src="(?!/web/vendor/)', PAGE)
+
+
 def check():
     for name, fn in list(globals().items()):
         if name.startswith("check_"):
