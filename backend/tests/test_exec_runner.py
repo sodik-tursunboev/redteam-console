@@ -109,6 +109,38 @@ def check_target_is_not_a_file():
             os.chdir(here)
 
 
+def check_netexec_credentials():
+    """Each pair is tried once, as typed. The passwords leave no file and no open handle behind."""
+    show = "import sys; a = sys.argv; print(repr([open(a[a.index(f) + 1]).read() for f in ('-u', '-p')]))"
+    seen, real = [], runner.TOOLS["netexec"]
+    runner.TOOLS["netexec"] = {**real, "parse": lambda raw: seen.append(raw) or []}
+    fds, fd = [], os.dup(0)
+    os.close(fd)
+    try:
+        with Lab(show) as lab:
+            lab.go("netexec", creds="ACME\\ann:pa:ss\nbob:\n\nno pair here\n", protocol="winrm")
+            a = lab.argv
+            assert a[:3] == ["nxc", "winrm", "10.0.0.5"], a
+            assert "--no-bruteforce" in a, "every password would be tried on every account, and lock them"
+            assert seen[-1].strip() == repr(["ACME\\ann\nbob\n", "pa:ss\n\n"]), seen[-1]
+            files = [a[a.index(f) + 1] for f in ("-u", "-p")]
+            assert not any(os.path.exists(f) for f in files), files
+            assert not any("pa:ss" in part for part in a), a
+            fds = [os.dup(0)]  # an open handle keeps the file on disk on Windows
+            assert fds == [fd], "netexec left its credential files open"
+            # the protocol becomes a word on the command line, so only known ones are taken
+            for bad in ("--help", "-x whoami", "smb 8.8.8.8", "SMB\n", "ftp"):
+                refused(ValueError, lab.go, "netexec", creds="a:b", protocol=bad)
+                assert lab.argv is None, bad
+            for creds in ("", "no pair here", None):
+                refused(ValueError, lab.go, "netexec", creds=creds)
+                assert lab.argv is None, creds
+    finally:
+        runner.TOOLS["netexec"] = real
+        for f in fds:
+            os.close(f)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("check_"):

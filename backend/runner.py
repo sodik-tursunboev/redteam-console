@@ -143,29 +143,30 @@ TOOLS = {
 }
 
 
-def _netexec_live(target: str, creds: str, protocol: str | None, timeout: int) -> str:
+_NXC_PROTOCOLS = ("smb", "winrm", "ssh", "ldap", "mssql")
+
+
+def _netexec_live(target: str, creds: str, protocol: str, timeout: int) -> str:
     """Live NetExec run. Passwords are written to a temp file used only for the
     test, then deleted — they are never stored, parsed, or logged.
     # ponytail: untested in this env (no nxc on Windows); the parser is the
     #           verified part. The live argv is a standard NetExec invocation.
     """
-    pairs = [c for c in (creds or "").splitlines() if ":" in c]
-    users = "\n".join(p.split(":", 1)[0].strip() for p in pairs)
-    passwords = "\n".join(p.split(":", 1)[1] for p in pairs)
-    uf = pf = None
+    pairs = [c.split(":", 1) for c in creds.splitlines() if ":" in c]
+    files = []
     try:
-        uf, pf = tempfile.mkstemp(suffix=".u")[1], tempfile.mkstemp(suffix=".p")[1]
-        with open(uf, "w", encoding="utf-8") as f:
-            f.write(users)
-        with open(pf, "w", encoding="utf-8") as f:
-            f.write(passwords)
-        argv = ["nxc", protocol or "smb", target, "-u", uf, "-p", pf, "--continue-on-success"]
+        for column in ([user.strip() for user, _ in pairs], [password for _, password in pairs]):
+            fd, path = tempfile.mkstemp()  # only this account can read it
+            files.append(path)
+            with open(fd, "w", encoding="utf-8") as f:  # closes fd: Windows cannot delete an open file
+                f.writelines(line + "\n" for line in column)
+        # --no-bruteforce: line 1 with line 1, not every password on every account, which locks accounts
+        argv = ["nxc", protocol, target, "-u", files[0], "-p", files[1], "--no-bruteforce", "--continue-on-success"]
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
         return proc.stdout
     finally:
-        for p in (uf, pf):
-            if p and os.path.exists(p):
-                os.unlink(p)
+        for path in files:
+            os.unlink(path)
 
 
 # What each tool is given of the checked target. Everything else gets the bare host (or range).
@@ -294,8 +295,12 @@ def run_tool(conn, eng: dict, tool: str, target: str,
         if not wordlist:
             raise ValueError(f"{tool} needs a wordlist to run live (or tick sample mode)")
         wordlist = _wordlist(wordlist)
-    if want_live and spec.get("needs_creds") and not creds:
-        raise ValueError(f"{tool} needs credentials to test (user:pass per line), or tick sample mode")
+    if want_live and spec.get("needs_creds"):
+        if ":" not in (creds or ""):
+            raise ValueError(f"{tool} needs credentials to test (user:pass per line), or tick sample mode")
+        protocol = protocol or "smb"
+        if protocol not in _NXC_PROTOCOLS:
+            raise ValueError(f"the protocol must be one of {', '.join(_NXC_PROTOCOLS)}")
 
     # --- get raw output: live binary, or sample ------------------------
     source = "live" if want_live else "sample"
