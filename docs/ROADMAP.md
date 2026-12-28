@@ -167,7 +167,7 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 |---|---|---|
 | Data | `vulnerabilities`, `loot`, `endpoints` done; `osint` entity table pending | 🔶 |
 | Report | exec summary + CVSS roll-up + ATT&CK coverage + JSON/CSV export done; PDF/DOCX pending | 🔶 |
-| Evidence | tamper-evident timeline hash chain + `/verify`; per-artefact sha256 on loot (validated at the API) | ✅ |
+| Evidence | tamper-evident timeline hash chain + `/verify` (no secret key: compare the head hash with a report kept elsewhere); per-artefact sha256 on loot (validated at the API) | ✅ |
 | AuthZ | platform login, RBAC, multi-user, per-engagement membership | ⬜ |
 | Scope | CIDR gate, `!entry` exclusions (always win), approval workflow for WRITE tools | ✅ |
 | UI | production operator console (phase rail, kill-chain strip, status bar, Phosphor icons) done; React migration + graph filters/pivoting pending | 🔶 |

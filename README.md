@@ -39,7 +39,9 @@ to analysis*:
 - **A local AI pentester (optional).** A small local model (via Ollama, 4 GB-VRAM
   friendly) answers questions **grounded on this engagement's real evidence** — so a
   3B model stays honest instead of hallucinating. It advises and cites; it never
-  fires a tool and never writes exploit code. Your data never leaves the machine.
+  fires a tool and never writes exploit code. Your data never leaves the machine:
+  only a model on a loopback address is used, without a proxy, and Ollama's cloud
+  models are refused.
 - **Evidence you can defend.** A **tamper-evident, hash-chained timeline** (with a
   `verify` check), optional **SHA-256 on captured loot**, and a printable report
   that separates confirmed findings from unverified leads.
@@ -80,6 +82,16 @@ to analysis*:
   points to one of them, or does not resolve, the run is refused. The tool looks the name up
   again itself, so a DNS record that changes in between is not caught. Excluding a hostname
   does not exclude its IP: list both.
+- **One exception to the scope gate:** subfinder asks public sources only and never contacts
+  the target, so its domain is not checked.
+- **What Verify shows.** Every event is hashed together with the one before it, so an event
+  that was edited, removed (also at the end), inserted or moved is found. The chain holds no
+  secret: someone who can write to the database file can rebuild all of it. Keep a report
+  somewhere else; it prints the number of events and the start of the head hash.
+- **The workspace file is not encrypted.** `backend/redteam.db` (or the path in `RTC_DB`) names
+  hosts, accounts and weaknesses. On Linux and macOS only its owner can read it; on Windows it
+  has the permissions of its folder. There is no delete button: to remove the client's data,
+  delete the file.
 - **No secrets at rest.** Credential objects record *which account works where* —
   never a password or hash. secretsdump / Responder / hashcat imports store
   identities and counts only.
@@ -111,7 +123,7 @@ Windows). Untick *sample* on a Kali box to run the real binaries.
 5. **Intel →** the console ranks your next moves, scores host risk, and shows each owned principal's blast radius.
 6. **Post-exploitation →** import linpeas / a Sliver session / MSF loot.
 7. Try `nmap` on `8.8.8.8` → **refused**, logged BLOCKED.
-8. **Report** → a printable HTML report; **Verify** proves the timeline wasn't altered.
+8. **Report** → a printable HTML report; **Verify** checks the timeline's hash chain.
 9. *(Optional)* **AI Pentester →** with [Ollama](https://ollama.com) running and `ollama pull qwen2.5:3b`, ask *"what's my fastest path to Domain Admin?"* — grounded on the real workspace.
 
 ## Tests
