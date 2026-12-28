@@ -6,6 +6,7 @@ here), so it's worth keeping explicit.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -21,6 +22,29 @@ class _Conn(sqlite3.Connection):
     # ponytail: global lock; per-request connections if write throughput ever matters.
     """
     _lock = threading.RLock()
+    _depth = 0
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """All writes in the block are kept, or none. No other thread or process can write in
+        between, so a read followed by a write is safe here. Nests: the outermost block commits,
+        and commit() inside a block does nothing."""
+        with self._lock:
+            if not self._depth:
+                super().commit()  # rows left open by a writer outside any block are not ours to roll back
+                super().execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield
+            except BaseException:
+                if self._depth == 1:
+                    super().rollback()
+                raise
+            else:
+                if self._depth == 1:
+                    super().commit()
+            finally:
+                self._depth -= 1
 
     def execute(self, *a, **k):
         with self._lock:
@@ -36,7 +60,8 @@ class _Conn(sqlite3.Connection):
 
     def commit(self, *a, **k):
         with self._lock:
-            return super().commit(*a, **k)
+            if not self._depth:
+                return super().commit(*a, **k)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS engagements(
@@ -157,7 +182,7 @@ CREATE TABLE IF NOT EXISTS persistence(
 
 
 def connect(path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, check_same_thread=False, factory=_Conn)
+    conn = sqlite3.connect(path, check_same_thread=False, factory=_Conn, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
@@ -240,16 +265,19 @@ def _event_payload(eid: int, kind: str, message: str, created_at: str) -> str:
 
 
 def add_event(conn, eid: int, kind: str, message: str) -> None:
-    """Append a timeline event, chained: hash = sha256(prev_hash + canonical(row))."""
-    created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    prev = conn.execute("SELECT hash FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 1",
-                        (eid,)).fetchone()
-    prev_hash = (prev["hash"] if prev and prev["hash"] else "")
-    h = hashlib.sha256((prev_hash + _event_payload(eid, kind, message, created_at)).encode()).hexdigest()
-    conn.execute(
-        "INSERT INTO events(engagement_id, kind, message, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
-        (eid, kind, message, created_at, prev_hash, h))
-    conn.commit()
+    """Append a timeline event, chained: hash = sha256(prev_hash + canonical(row)).
+
+    Reading the last hash and adding the next one is one step: two runs that finish together
+    would otherwise both build on the same event, and the log would look tampered with."""
+    with conn.transaction():
+        created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        prev = conn.execute("SELECT hash FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 1",
+                            (eid,)).fetchone()
+        prev_hash = (prev["hash"] if prev and prev["hash"] else "")
+        h = hashlib.sha256((prev_hash + _event_payload(eid, kind, message, created_at)).encode()).hexdigest()
+        conn.execute(
+            "INSERT INTO events(engagement_id, kind, message, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
+            (eid, kind, message, created_at, prev_hash, h))
 
 
 def verify_timeline(conn, eid: int) -> dict:
@@ -336,21 +364,21 @@ def get_graph(conn, eid: int) -> dict:
 
 def add_persistence(conn, eid: int, host: str | None, mechanism: str,
                     identifier: str | None, notes: str | None) -> int:
-    cur = conn.execute(
-        "INSERT INTO persistence(engagement_id, host, mechanism, identifier, notes) "
-        "VALUES (?, ?, ?, ?, ?)", (eid, host, mechanism, identifier, notes))
-    add_event(conn, eid, "INFO", f"persistence logged: {mechanism} on {host or 'n/a'} — PLANTED (needs cleanup)")
-    conn.commit()
+    with conn.transaction():
+        cur = conn.execute(
+            "INSERT INTO persistence(engagement_id, host, mechanism, identifier, notes) "
+            "VALUES (?, ?, ?, ?, ?)", (eid, host, mechanism, identifier, notes))
+        add_event(conn, eid, "INFO", f"persistence logged: {mechanism} on {host or 'n/a'} — PLANTED (needs cleanup)")
     return cur.lastrowid
 
 
 def mark_persistence_removed(conn, eid: int, pid: int) -> bool:
-    cur = conn.execute(
-        "UPDATE persistence SET status='REMOVED', removed_at=datetime('now') "
-        "WHERE id=? AND engagement_id=? AND status='PLANTED'", (pid, eid))
-    if cur.rowcount:
-        add_event(conn, eid, "INFO", f"persistence #{pid} marked REMOVED")
-        conn.commit()
+    with conn.transaction():
+        cur = conn.execute(
+            "UPDATE persistence SET status='REMOVED', removed_at=datetime('now') "
+            "WHERE id=? AND engagement_id=? AND status='PLANTED'", (pid, eid))
+        if cur.rowcount:
+            add_event(conn, eid, "INFO", f"persistence #{pid} marked REMOVED")
     return bool(cur.rowcount)
 
 
