@@ -72,6 +72,43 @@ def check_missing_files_are_said():
     assert "1 linked object(s) not imported yet" in db.get_timeline(conn, eid)[0]["message"]
 
 
+def check_certipy_as_written():
+    """Vulnerable templates and authorities of a real file gave nothing, or an edge to a made-up domain."""
+    real = {
+        "Certificate Authorities": {"0": {"CA Name": "ACME-CA", "DNS Name": "dc01.acme.test",
+                                          "[!] Vulnerabilities": {"ESC8": "Web Enrollment is enabled"}}},
+        "Certificate Templates": {
+            "0": {"Template Name": "Web", "Permissions": {"Enrollment Permissions": {"Enrollment Rights": [
+                "ACME.TEST\\Domain Users", "ACME.TEST\\Domain Admins", "Authenticated Users"]}},
+                  "[!] Vulnerabilities": {"ESC1": "can enroll"}},
+            "1": {"Template Name": "Loose", "Permissions": {
+                "Enrollment Permissions": {"Enrollment Rights": ["ACME.TEST\\Domain Users"]},
+                "Object Control Permissions": {"Owner": "ACME.TEST\\Enterprise Admins",
+                                               "Write Dacl Principals": ["ACME.TEST\\Help Desk"]}},
+                  "[!] Vulnerabilities": {"ESC4": "dangerous permissions"}},
+            "2": {"Template Name": "User"}}}
+    out = parsers.parse_certipy(json.dumps(real))
+    assert [f["template"] for f in out["findings"]] == ["ESC8", "ESC1", "ESC4"], out
+    da = "DOMAIN ADMINS@ACME.TEST"
+    assert [(e["src"], e["dst"], e["etype"]) for e in out["edges"]] == [
+        ("DOMAIN USERS@ACME.TEST", da, "ADCS-ESC1"), ("AUTHENTICATED USERS", da, "ADCS-ESC1"),
+        ("HELP DESK@ACME.TEST", da, "ADCS-ESC4")], out["edges"]
+    none = parsers.parse_certipy('{"Certificate Templates": "[!] Could not find any certificate templates"}')
+    assert none == {"edges": [], "findings": []}
+
+
+def check_ldapdomaindump_as_written():
+    users = [{"dn": "CN=svc,OU=X,DC=acme,DC=test", "attributes": {
+        "sAMAccountName": ["svc"], "userAccountControl": [544], "adminCount": [1],
+        "objectClass": ["top", "person", "organizationalPerson", "user"]}},
+        {"dn": "CN=PC1,DC=acme,DC=test", "attributes": {
+            "sAMAccountName": ["PC1$"], "userAccountControl": [4128], "objectClass": ["top", "user", "computer"]}}]
+    out = parsers.parse_ldapdomaindump(json.dumps(users))
+    assert [(f["name"], f["host"]) for f in out] == [
+        ("LDAP enum: 1 users, 0 groups, 1 computers", "acme.test"),
+        ("Privileged account (adminCount): svc", "acme.test"), ("PASSWD_NOTREQD: svc", "acme.test")], out
+
+
 def check():
     for name, fn in list(globals().items()):
         if name.startswith("check_"):

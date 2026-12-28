@@ -9,6 +9,7 @@ from __future__ import annotations
 import attackpaths
 import db
 import parsers
+import webimport
 
 
 def ingest(conn, eid: int, json_text: str) -> dict:
@@ -88,8 +89,7 @@ def ingest_certipy(conn, eid: int, json_text: str) -> dict:
     with conn.transaction():
         for e in g["edges"]:
             db.add_graph_edge(conn, eid, e["src"], e["dst"], e["etype"])
-        for f in g["findings"]:
-            db.add_finding(conn, eid, "certipy", f)
+        webimport.store_findings(conn, eid, "certipy", g["findings"])
         db.add_event(conn, eid, "INFO",
                      f"ADCS ingest: {len(g['edges'])} ESC edges, {len(g['findings'])} findings")
     return {"edges_added": len(g["edges"]), "findings_added": len(g["findings"]),

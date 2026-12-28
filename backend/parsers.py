@@ -426,24 +426,47 @@ def parse_certipy(data: str) -> dict:
     certificate as any principal).
     # ponytail: ESC -> Domain Admins is a modeling shortcut; a full model would
     #           route via the CA and the specific template. Enough for path reasoning.
+
+    certipy writes {"0": {...}, "1": {...}} for a list, a text for an empty one, and "[!] " in
+    front of Vulnerabilities.
     """
     o = _object(data, "Certificate Templates", "certificate_templates")
-    templates = o.get("Certificate Templates") or o.get("certificate_templates") or []
+
+    def rows(value) -> list[dict]:
+        return list(value.values()) if isinstance(value, dict) else value if isinstance(value, list) else []
+
+    def vulns(row: dict) -> dict:
+        return row.get("[!] Vulnerabilities") or row.get("Vulnerabilities") or {}
+
     edges, findings = [], []
-    for tmpl in templates:
+    domain_of_ca = None
+    for ca in rows(o.get("Certificate Authorities")):
+        dns = ca.get("DNS Name") or ""
+        domain_of_ca = domain_of_ca or dns.partition(".")[2].upper() or None
+        for esc, desc in vulns(ca).items():
+            findings.append({"name": f"ADCS {esc}: certificate authority {ca.get('CA Name') or '?'}",
+                             "severity": "critical", "host": dns or None,
+                             "matched_at": desc if isinstance(desc, str) else esc, "template": esc})
+    for tmpl in rows(o.get("Certificate Templates") or o.get("certificate_templates")):
         tname = tmpl.get("Template Name") or tmpl.get("name") or "?"
-        rights = tmpl.get("Enrollment Rights") or []
-        for esc, desc in (tmpl.get("Vulnerabilities") or {}).items():
+        perms = tmpl.get("Permissions") or {}
+        enroll = tmpl.get("Enrollment Rights") or (perms.get("Enrollment Permissions") or {}).get("Enrollment Rights") or []
+        control = perms.get("Object Control Permissions") or {}
+        writers = [p for k, v in control.items() if isinstance(v, list) and ("Write" in k or "Full" in k) for p in v]
+        for esc, desc in vulns(tmpl).items():
+            # ESC4 is the right to change the template. Being able to enroll does not help there.
+            rights = (writers or enroll) if esc == "ESC4" else enroll
             findings.append({
                 "name": f"ADCS {esc}: template {tname}",
                 "severity": "critical", "host": None,
                 "matched_at": desc if isinstance(desc, str) else esc,
                 "template": esc,
             })
-            for r in rights:
-                src = _principal_to_name(r)
-                domain = src.split("@")[-1] if "@" in src else "ACME.TEST"
-                edges.append({"src": src, "dst": f"DOMAIN ADMINS@{domain}", "etype": f"ADCS-{esc}"})
+            for src in dict.fromkeys(_principal_to_name(r) for r in rights):
+                domain = src.split("@")[-1] if "@" in src else domain_of_ca
+                # admins may enroll everywhere, that is no attack. Without a domain there is no target to name.
+                if domain and src.split("@")[0] not in _HV_NAMES:
+                    edges.append({"src": src, "dst": f"DOMAIN ADMINS@{domain}", "etype": f"ADCS-{esc}"})
     return {"edges": edges, "findings": findings}
 
 
@@ -461,8 +484,10 @@ def parse_masscan(data: str) -> list[dict]:
         for p in rec.get("ports", []):
             if p.get("status", "open") != "open":
                 continue
-            h["services"].append({"port": _port(p["port"]), "proto": p.get("proto", "tcp"),
-                                  "service": None, "product": None, "version": None})
+            s = {"port": _port(p["port"]), "proto": p.get("proto", "tcp"),
+                 "service": None, "product": None, "version": None}
+            if s not in h["services"]:   # it writes a second record for the banner of the same port
+                h["services"].append(s)
     return list(by_ip.values())
 
 
@@ -536,13 +561,25 @@ def parse_dnsx(data: str) -> list[dict]:
 @_parser("gowitness")
 def parse_gowitness(data: str) -> list[dict]:
     """gowitness JSON -> loot items (one screenshot each)."""
-    out = []
-    for rec in _array(data, "url"):
+    def build(rec):
+        if rec.get("failed"):   # no picture was taken
+            return None
         url = rec.get("url") or rec.get("final_url") or ""
         host = _host_of(url) if "://" in url else url
-        out.append({"name": rec.get("filename") or url, "host": host,
-                    "kind": "screenshot", "notes": rec.get("title")})
-    return out
+        return {"name": rec.get("file_name") or rec.get("filename") or url, "host": host,
+                "kind": "screenshot", "notes": rec.get("title")}
+
+    if data.lstrip().startswith("["):
+        out = [x for x in map(build, _array(data, "url")) if x]
+        if out or not json.loads(data):
+            return out
+    else:
+        out, bad = _each_line(data, ("url",), build)
+        if bad:
+            raise BadOutput(f"{bad} line(s) of it cannot be read")
+        if out:
+            return out
+    raise BadOutput("no screenshot was taken")
 
 
 # --- Wave C: enumeration tools (all produce findings) -------------------
@@ -553,15 +590,15 @@ _NIKTO_INTERESTING = ("admin", "backup", "config", ".git", "traversal",
 
 @_parser("nikto")
 def parse_nikto(data: str) -> list[dict]:
-    """nikto -Format json output -> findings."""
-    o = _object(data, "vulnerabilities")
-    host = o.get("host")
+    """nikto -Format json output -> findings. Since 2.5 it is a list with one object per host."""
+    hosts = _array(data, "vulnerabilities") if data.lstrip().startswith("[") else [_object(data, "vulnerabilities")]
     out = []
-    for v in o["vulnerabilities"] or []:
-        msg = v.get("msg") or ""
-        sev = "medium" if any(w in msg.lower() for w in _NIKTO_INTERESTING) else "info"
-        out.append({"name": msg[:120], "severity": sev, "host": host,
-                    "matched_at": v.get("url"), "template": v.get("id")})
+    for o in hosts:
+        for v in o.get("vulnerabilities") or []:
+            msg = v.get("msg") or ""
+            sev = "medium" if any(w in msg.lower() for w in _NIKTO_INTERESTING) else "info"
+            out.append({"name": msg[:120], "severity": sev, "host": o.get("host"),
+                        "matched_at": v.get("url"), "template": v.get("id")})
     return out
 
 
@@ -569,13 +606,17 @@ def parse_nikto(data: str) -> list[dict]:
 def parse_enum4linux(data: str) -> list[dict]:
     """enum4linux-ng JSON -> SMB/AD findings (null session, shares, users)."""
     o = _object(data, "target")
-    host = o.get("target")
+    host = o["target"].get("host") if isinstance(o["target"], dict) else o["target"]
     out = []
-    if (o.get("smb") or {}).get("null_session"):
+    # the key moved between versions of the tool
+    if ((o.get("smb") or {}).get("null_session") or o.get("null_session_possible")
+            or (o.get("sessions") or {}).get("null")):
         out.append({"name": "SMB null session allowed", "severity": "high", "host": host,
                     "matched_at": "anonymous SMB bind", "template": None})
     for name, info in (o.get("shares") or {}).items():
-        access = (info or {}).get("access", "")
+        access = (info or {}).get("access") or "NO ACCESS"
+        if isinstance(access, dict):   # {"mapping": "ok", "listing": "ok"}: it checks reading only
+            access = "READ" if access.get("listing") == "ok" else "NO ACCESS"
         if "NO ACCESS" in access.upper():
             continue
         out.append({"name": f"SMB share: {name} [{access}]",
@@ -589,19 +630,34 @@ def parse_enum4linux(data: str) -> list[dict]:
     return out
 
 
-_TLS_SEV = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low", "WARN": "low"}
+_TLS_SEV = {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium", "LOW": "low", "WARN": "low"}
 
 
 @_parser("testssl")
 def parse_testssl(data: str) -> list[dict]:
-    """testssl.sh JSON -> TLS findings (OK/INFO rows dropped)."""
+    """testssl.sh JSON -> TLS findings (OK/INFO rows dropped).
+
+    --jsonfile is a flat list with "ip": "name/address". --jsonfile-pretty has one object per
+    server in scanResult, and in it a list per section."""
+    if data.lstrip().startswith("["):
+        rows = [((r.get("ip") or "").split("/")[0], r) for r in _array(data, "id")]
+    else:
+        rows = [(server.get("targetHost") or server.get("ip"), r)
+                for server in _object(data, "scanResult")["scanResult"] or []
+                for section in [[server], *server.values()] if isinstance(section, list)
+                for r in section if isinstance(r, dict) and "severity" in r]
     out = []
-    for r in _array(data, "id"):
-        sev = _TLS_SEV.get((r.get("severity") or "").upper())
+    for host, r in rows:
+        level = (r.get("severity") or "").upper()
+        if level == "FATAL":
+            raise BadOutput(f"it gave up: {str(r.get('finding'))[:200]}")
+        sev = _TLS_SEV.get(level)
         if not sev:
             continue
         out.append({"name": r.get("finding") or r.get("id"), "severity": sev,
-                    "host": r.get("ip"), "matched_at": r.get("id"), "template": r.get("id")})
+                    "host": host or None, "matched_at": r.get("id"), "template": r.get("id")})
+    if not rows:
+        raise BadOutput("nothing was tested")
     return out
 
 
@@ -672,16 +728,26 @@ def parse_wpscan(data: str) -> list[dict]:
     host = o.get("target_url") or o.get("target_ip")
     out = []
 
-    def cves(v):
-        return ", ".join((v.get("references") or {}).get("cve", []))
+    def cves(v):   # wpscan writes them without "CVE-"
+        return ", ".join(c if c.startswith("CVE-") else f"CVE-{c}" for c in (v.get("references") or {}).get("cve", []))
 
-    for v in (o.get("version") or {}).get("vulnerabilities", []):
-        out.append({"name": f"WordPress core: {v.get('title')}", "severity": "high", "host": host,
-                    "matched_at": cves(v) or "core", "template": None})
-    for pname, pinfo in (o.get("plugins") or {}).items():
-        for v in (pinfo or {}).get("vulnerabilities", []):
-            out.append({"name": f"Plugin {pname}: {v.get('title')}", "severity": "high", "host": host,
-                        "matched_at": cves(v) or pname, "template": None})
+    parts = [("WordPress core", "core", o.get("version"))]
+    parts += [(f"Plugin {name}", name, info) for name, info in (o.get("plugins") or {}).items()]
+    themes = dict(o.get("themes") or {})
+    if o.get("main_theme"):
+        themes[o["main_theme"].get("slug") or "main"] = o["main_theme"]
+    parts += [(f"Theme {name}", name, info) for name, info in themes.items()]
+    for label, short, info in parts:
+        for v in (info or {}).get("vulnerabilities") or []:
+            out.append({"name": f"{label}: {v.get('title')}", "severity": "high", "host": host,
+                        "matched_at": cves(v) or short, "template": None})
+    for kind, name in (("config_backups", "WordPress configuration backup is public"),
+                       ("db_exports", "WordPress database export is public")):
+        out += [{"name": name, "severity": "high", "host": host, "matched_at": url, "template": None}
+                for url in (o.get(kind) or {})]
+    if (o.get("vuln_api") or {}).get("error"):
+        out.append({"name": "WordPress versions were not checked for known vulnerabilities", "severity": "info",
+                    "host": host, "matched_at": "wpscan had no working API token", "template": None})
     users = o.get("users") or {}
     if users:
         out.append({"name": f"{len(users)} WordPress users enumerated", "severity": "info", "host": host,
@@ -725,7 +791,9 @@ def parse_dalfox(data: str) -> list[dict]:
         if sev not in ("critical", "high", "medium", "low", "info"):
             sev = "medium"
         poc = o.get("poc") or o.get("data") or ""
-        return {"name": f"XSS: {o.get('message_str') or o.get('inject_type') or 'reflected'}",
+        # V: the script ran in a browser. R: only the text came back. G: a pattern in the answer.
+        label = "XSS" if (o.get("type") or "V") == "V" else "Possible XSS, not verified"
+        return {"name": f"{label}: {o.get('message_str') or o.get('inject_type') or 'reflected'}",
                 "severity": sev, "host": _host_of(poc),
                 "matched_at": poc, "template": o.get("cwe") or "XSS"}
 
@@ -739,7 +807,10 @@ _HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
 def parse_openapi(data: str) -> list[dict]:
     """OpenAPI 3.x / Swagger 2.0 JSON -> endpoint dicts (method, path, auth, params)."""
     o = _object(data, "paths")
-    global_sec = bool(o.get("security"))
+
+    def needs_auth(security) -> bool:   # [] is open, and an empty choice in it makes the login optional
+        return bool(security) and {} not in security
+
     out = []
     for path, item in (o.get("paths") or {}).items():
         if not isinstance(item, dict):
@@ -747,10 +818,11 @@ def parse_openapi(data: str) -> list[dict]:
         for method, op in item.items():
             if method.lower() not in _HTTP_METHODS or not isinstance(op, dict):
                 continue
-            params = [p.get("name") for p in (op.get("parameters") or []) if p.get("name")]
+            params = list(dict.fromkeys(   # those of the path hold for all its methods
+                p.get("name") for p in (item.get("parameters") or []) + (op.get("parameters") or []) if p.get("name")))
             for ct in ((op.get("requestBody") or {}).get("content") or {}).values():   # OpenAPI 3 body
                 params += list(((ct.get("schema") or {}).get("properties") or {}).keys())
-            auth = ("security" in op and bool(op.get("security"))) or (global_sec and "security" not in op)
+            auth = needs_auth(op["security"] if "security" in op else o.get("security"))
             out.append({"method": method.upper(), "path": path, "auth": auth,
                         "params": [str(p) for p in params if p], "source": "openapi"})
     return out
@@ -804,9 +876,12 @@ def parse_zap(data: str) -> list[dict]:
     """OWASP ZAP (or Burp) JSON report -> findings."""
     o = _object(data, "site")
     out = []
-    for site in (o.get("site") or []):
+    sites = o.get("site") or []
+    for site in [sites] if isinstance(sites, dict) else sites:
         host = site.get("@name") or site.get("name")
         for a in (site.get("alerts") or []):
+            if str(a.get("confidence")) == "0":   # marked as a false positive by the tester
+                continue
             risk = (a.get("riskdesc") or "info").split()[0].lower()
             inst = a.get("instances") or []
             out.append({"name": a.get("name") or a.get("alert"), "severity": _ZAP_SEV.get(risk, "info"),
@@ -930,10 +1005,27 @@ def parse_responder(data: str) -> list[dict]:
     return out
 
 
+def _ldap_files(entries: list[dict]) -> dict:
+    o: dict = {"users": [], "groups": [], "computers": []}
+    for e in entries:
+        a = {k: v[0] if isinstance(v, list) and len(v) == 1 else v for k, v in e["attributes"].items()}
+        classes = a.get("objectClass") or []
+        kind = "computers" if "computer" in classes else "groups" if "group" in classes else \
+            "users" if "user" in classes or "sAMAccountName" in a else None
+        if kind:
+            o[kind].append(a)
+        o["domain"] = o.get("domain") or ".".join(re.findall(r"DC=([^,]+)", e.get("dn") or "", re.I)) or None
+    return o
+
+
 @_parser("ldapdomaindump")
 def parse_ldapdomaindump(data: str) -> list[dict]:
-    """ldapdomaindump JSON -> findings (enum summary + risky account flags)."""
-    o = _object(data, "users", "groups", "computers")
+    """ldapdomaindump JSON -> findings (enum summary + risky account flags).
+
+    The tool writes domain_users.json, domain_groups.json and so on: lists of
+    {"dn": ..., "attributes": {name: [values]}}. An object with all three is read too."""
+    o = _ldap_files(_array(data, "attributes")) if data.lstrip().startswith("[") \
+        else _object(data, "users", "groups", "computers")
     users, groups, comps = o.get("users") or [], o.get("groups") or [], o.get("computers") or []
     domain = o.get("domain")
     out = [{"name": f"LDAP enum: {len(users)} users, {len(groups)} groups, {len(comps)} computers",
@@ -957,6 +1049,7 @@ def parse_ldapdomaindump(data: str) -> list[dict]:
 def parse_pingcastle(data: str) -> list[dict]:
     """PingCastle XML -> findings (one per risk rule; severity from points)."""
     root = _xml(data, "HealthcheckData")
+    domain = root.findtext("DomainFQDN")
     out = []
     for r in root.iter("HealthcheckRiskRule"):
         try:
@@ -965,7 +1058,7 @@ def parse_pingcastle(data: str) -> list[dict]:
             pts = 0
         sev = "high" if pts >= 30 else "medium" if pts >= 15 else "low"
         out.append({"name": f"PingCastle: {r.findtext('RiskId') or r.findtext('Category')}",
-                    "severity": sev, "host": None,
+                    "severity": sev, "host": domain,
                     "matched_at": (r.findtext("Rationale") or "")[:200], "template": r.findtext("Category")})
     return out
 
@@ -1015,13 +1108,19 @@ def parse_prowler(data: str) -> list[dict]:
     for c in _array(data, "Status", "status_code"):
         if (c.get("Status") or c.get("status_code") or "").upper() not in ("FAIL", "FAILED"):
             continue
-        sev = (c.get("Severity") or c.get("severity") or "medium").lower()
+        if c.get("status") == "Suppressed":   # muted by the owner of the account
+            continue
+        sev = (c.get("Severity") or c.get("severity") or "medium").lower().replace("informational", "info")
         if sev not in ("critical", "high", "medium", "low", "info"):
             sev = "medium"
-        out.append({"name": f"Prowler: {c.get('CheckTitle') or c.get('check_title')}", "severity": sev,
-                    "host": c.get("ServiceName") or c.get("service_name"),
-                    "matched_at": c.get("ResourceId") or c.get("resource_id"),
-                    "template": c.get("CheckID") or c.get("check_id")})
+        # since version 4 the JSON is OCSF, with other names for the same things
+        info, res = c.get("finding_info") or {}, (c.get("resources") or [{}])[0]
+        check = c.get("CheckID") or c.get("check_id") or (c.get("metadata") or {}).get("event_code")
+        out.append({"name": f"Prowler: {c.get('CheckTitle') or c.get('check_title') or info.get('title') or check}",
+                    "severity": sev,
+                    "host": c.get("ServiceName") or c.get("service_name") or (res.get("group") or {}).get("name"),
+                    "matched_at": c.get("ResourceId") or c.get("resource_id") or res.get("uid") or res.get("name"),
+                    "template": check})
     return out
 
 
@@ -1067,12 +1166,14 @@ def parse_sliver_sessions(data: str) -> list[dict]:
     out = []
     for s in _array(data, "ID", "Hostname"):
         host = s.get("Hostname") or s.get("RemoteAddress")
-        out.append({"name": f"Active C2 session: {s.get('Username')}@{host}", "severity": "info",
+        state = "Ended" if s.get("IsDead") else "Active"
+        out.append({"name": f"{state} C2 session: {s.get('Username')}@{host}", "severity": "info",
                     "host": host, "matched_at": f"{s.get('OS', '')} · {s.get('RemoteAddress', '')}".strip(" ·"),
                     "template": "session"})
     return out
 
 
+# used when the scanner gives a severity and no score
 _TRIVY_CVSS = {"CRITICAL": 9.8, "HIGH": 7.5, "MEDIUM": 5.0, "LOW": 3.0}
 
 
@@ -1096,6 +1197,13 @@ def parse_trivy(data: str) -> list[dict]:
                 cvss = _TRIVY_CVSS.get((v.get("Severity") or "").upper())
             out.append({"cve": cve, "cvss": cvss, "title": v.get("Title") or v.get("PkgName"),
                         "host": target, "service": f"{v.get('PkgName')} {v.get('InstalledVersion', '')}".strip()})
+        # configuration mistakes and secrets have no CVE and no score. The secret itself is not kept.
+        for kind, rows in (("configuration", res.get("Misconfigurations")), ("secret in a file", res.get("Secrets"))):
+            for m in rows or []:
+                if m.get("Status", "FAIL") == "FAIL":
+                    out.append({"cve": m.get("ID") or m.get("RuleID") or "TRIVY",
+                                "cvss": _TRIVY_CVSS.get((m.get("Severity") or "").upper()),
+                                "title": m.get("Title"), "host": target, "service": kind})
     return out
 
 
