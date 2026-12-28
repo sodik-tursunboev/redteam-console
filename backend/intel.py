@@ -264,7 +264,7 @@ def analyze(ws: dict, edges, paths, nodes, scope) -> dict:
         who = next((c for c in creds if c.get("admin")), {})
         move("coverage", "high", 66,
              "You hold admin, but the AD graph is empty",
-             f"Admin credential '{who.get('username')}' on {who.get('host')} proves domain access, but no "
+             f"Admin credential '{who.get('username')}' on {who.get('host')} works, but no "
              f"identity graph is loaded — you can't see what it reaches or plan privilege escalation.",
              [f"{who.get('username')} (admin)", who.get("host")],
              "Run SharpHound with these creds and ingest the collection (Identity / AD → Sample AD / your export).",
@@ -281,14 +281,14 @@ def analyze(ws: dict, edges, paths, nodes, scope) -> dict:
         if ((ports & WEB_PORTS) or "http" in blob) and not covered(WEB_TOOLS):
             move("coverage", "medium", 46,
                  f"Web surface on {h['address']} not yet enumerated",
-                 f"{h['address']} exposes HTTP but no web tool has run against it — unmeasured attack surface.",
+                 f"{h['address']} exposes HTTP but no web tool has reported on it — unmeasured attack surface.",
                  [h["address"]] + sorted(f"{s['port']}/{s['proto']}" for s in h["services"] if s["port"] in WEB_PORTS),
                  f"Run nuclei + ffuf (and nikto) against {target}.",
                  {"id": "T1595", "name": "Active Scanning"})
         if (ports & {445, 139} or "microsoft-ds" in blob or "netbios" in blob) and not covered(SMB_TOOLS):
             move("coverage", "medium", 42,
                  f"SMB on {h['address']} not yet enumerated",
-                 f"{h['address']} exposes SMB (445/139) but no SMB enumeration has run — shares, users and "
+                 f"{h['address']} exposes SMB (445/139) but no SMB enumeration has reported on it — shares, users and "
                  f"null-session data are unmeasured.",
                  [h["address"]],
                  f"Run smbmap / enum4linux-ng against {target}.",
@@ -296,7 +296,7 @@ def analyze(ws: dict, edges, paths, nodes, scope) -> dict:
         if (22 in ports or "ssh" in blob) and not covered(SSH_TOOLS):
             move("coverage", "low", 34,
                  f"SSH on {h['address']} not config-reviewed",
-                 f"{h['address']} exposes SSH but ssh-audit hasn't run — weak kex/ciphers and banner CVEs are unknown.",
+                 f"{h['address']} exposes SSH but ssh-audit has not reported on it — weak kex/ciphers and banner CVEs are unknown.",
                  [h["address"]],
                  f"Run ssh-audit against {target}.",
                  {"id": "T1046", "name": "Network Service Discovery"})
@@ -316,7 +316,7 @@ def analyze(ws: dict, edges, paths, nodes, scope) -> dict:
     for ep in endpoints:
         risky = (ep.get("method") in {"POST", "PUT", "DELETE"}) or any(
             k in (ep.get("path") or "").lower() for k in ("admin", "internal", "debug"))
-        if not ep.get("auth") and risky:
+        if not ep.get("auth") and risky and ep.get("source") != "arjun":   # arjun does not look at auth
             move("exposure", "medium", 58,
                  f"Unauthenticated {ep.get('method')} {ep.get('path')}",
                  "A state-changing or sensitive endpoint is reachable without authentication — a likely "

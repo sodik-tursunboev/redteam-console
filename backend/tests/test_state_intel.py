@@ -150,6 +150,16 @@ def check_attack_ids():
         assert intel._edge_attack(path)["id"] == want, path
 
 
+def check_claims():
+    """A move says no more than the data shows."""
+    eps = [{"method": "POST", "path": "/a", "auth": 0, "source": s} for s in ("openapi", "arjun")]   # arjun never knows
+    assert len([m for m in _run([], endpoints=eps)["moves"] if m["title"].startswith("Unauthenticated")]) == 1
+    res = _run(["10.0.0.0/24"], [_host("10.0.0.5", 22, 80, 445)],
+               credentials=[{"username": "administrator", "domain": "WEB01", "host": "10.0.0.5", "protocol": "smb", "admin": 1}])
+    text = " ".join(m["rationale"] for m in res["moves"])
+    assert "proves domain access" not in text and "has run against it" not in text, text
+
+
 def check_speed():
     """A big engagement must not freeze the console: this runs on every refresh."""
     hosts = [_host(f"10.0.{i // 250}.{i % 250}", 22, 80, 445, names=[f"h{i}.acme.test"]) for i in range(1000)]
@@ -181,5 +191,6 @@ if __name__ == "__main__":
     check_paths()
     check_versions()
     check_attack_ids()
+    check_claims()
     check_speed()
     print("test_state_intel: all passed")

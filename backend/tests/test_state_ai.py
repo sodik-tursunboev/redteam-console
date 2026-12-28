@@ -66,7 +66,7 @@ def check_stays_local():
     # nothing is sent to another machine, whatever RTC_OLLAMA says
     sent = []
     for host in ("http://192.168.1.20:11434", "http://127.0.0.1:11434@evil.test/", "http://127.0.0.1.evil.test:11434",
-                 "https://ollama.com", "http://0.0.0.0:11434", "file:///etc/passwd", "ftp://127.0.0.1/", ""):
+                 "https://ollama.com", "http://0.0.0.0:11434", "file:///etc/passwd", "ftp://127.0.0.1/", "http://[::1", "127.0.0.1:11434", ""):
         assert "loopback" in _refused(lambda: ai.ask("q", "CTX", host=host, post=lambda *a: sent.append(a))), host
         assert ai.status(host, get=lambda *a: sent.append(a))["available"] is False, host
     for host in ("http://127.0.0.1:11434", "http://localhost:11434/", "http://[::1]:11434"):
