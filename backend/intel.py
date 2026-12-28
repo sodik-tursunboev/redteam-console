@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from collections import deque
 
+import attackpaths
 import scope as scopegate
 
 # service -> the TCP ports that expose it (for "where else can this reach?")
@@ -97,8 +98,9 @@ def _allowed(names, scope: list[str]) -> str | None:
 def reachable(edges, sources) -> set[str]:
     """Transitive set of nodes reachable from any source over directed edges."""
     adj: dict[str, list[str]] = {}
-    for src, dst, _ in edges:
-        adj.setdefault(src, []).append(dst)
+    for src, dst, etype in edges:
+        if etype not in attackpaths.NOT_A_STEP:
+            adj.setdefault(src, []).append(dst)
     seen: set[str] = set()
     q = deque(sources)
     while q:
@@ -108,6 +110,53 @@ def reachable(edges, sources) -> set[str]:
                 seen.add(nxt)
                 q.append(nxt)
     return seen
+
+
+def _reach_all(edges, sources) -> tuple[dict[str, int], dict[str, int]]:
+    """reachable() for every source at once: ({node: bitmask of what it reaches}, {node: its bit}).
+
+    Tarjan's strongly connected components: nodes on one cycle share a set, and each component
+    adds up the finished sets of those it leads to. After a domain dump there are thousands of
+    owned accounts, and one search each would take minutes on every refresh."""
+    adj: dict[str, list[str]] = {}
+    for src, dst, etype in edges:
+        if etype not in attackpaths.NOT_A_STEP:
+            adj.setdefault(src, []).append(dst)
+    order: dict[str, int] = {}
+    low: dict[str, int] = {}
+    mask: dict[str, int] = {}       # set once a node's component is finished
+    bit: dict[str, int] = {}
+    stack: list[str] = []
+    for root in sources:
+        work = [] if root in order else [(root, None)]
+        while work:
+            n, it = work.pop()
+            if it is None:
+                order[n] = low[n] = len(order)
+                stack.append(n)
+                it = iter(adj.get(n, ()))
+            for m in it:
+                if m not in order:
+                    work += [(n, it), (m, None)]
+                    break
+                if m not in mask:
+                    low[n] = min(low[n], order[m])
+            else:
+                if low[n] == order[n]:
+                    comp = stack[stack.index(n):] if stack[-1] != n else [n]
+                    del stack[-len(comp):]
+                    total = 0
+                    for c in comp:
+                        bit[c] = len(bit)
+                        mask[c] = 0
+                    for d in {d for c in comp for d in adj.get(c, ())}:
+                        total |= mask[d] | 1 << bit[d]
+                    for c in comp:
+                        mask[c] = total
+                if work:
+                    up = work[-1][0]
+                    low[up] = min(low[up], low[n])
+    return mask, bit
 
 
 def _svc_ports(host: dict) -> set[int]:
@@ -292,10 +341,11 @@ def analyze(ws: dict, edges, paths, nodes, scope) -> dict:
 
     # --- reachability (blast radius) per owned principal ---------------------
     reach = []
+    mask, bit = _reach_all(edges, owned)
+    hv = [(t, bit[t]) for t in sorted(high_value) if t in bit]
     for o in owned:
-        r = reachable(edges, [o])
-        reach.append({"principal": o, "reaches": len(r),
-                      "hits_high_value": sorted(r & high_value)})
+        reach.append({"principal": o, "reaches": mask[o].bit_count(),
+                      "hits_high_value": [t for t, b in hv if mask[o] >> b & 1]})
     reach.sort(key=lambda x: -x["reaches"])
 
     host_risk = _host_risk(hosts, findings_on, creds_on, _by_host(vulns), paths)

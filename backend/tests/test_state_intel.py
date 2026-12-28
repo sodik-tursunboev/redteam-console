@@ -1,6 +1,7 @@
 """Intel engine: scope, host matching, attack-path edges, version ranges, ATT&CK ids.
 Run: python tests/test_state_intel.py."""
 import os
+import random
 import sys
 import time
 
@@ -84,6 +85,36 @@ def check_host_match():
     assert not risk["10.0.0.1"]["foothold"] and risk["10.0.0.1"]["findings"] == 0 and risk["10.0.0.10"]["foothold"]
 
 
+def check_paths():
+    """One replication right alone is not DCSync, so it is no step of a path."""
+    for right, want in (("GetChanges", 0), ("GetChangesAll", 0), ("GetChangesInFilteredSet", 0), ("DCSync", 1)):
+        edges = [("SYNC@A.TEST", "A.TEST", right)]
+        assert len(attackpaths.find_paths(edges, ["SYNC@A.TEST"], ["A.TEST"])) == want, right
+        assert len(intel.reachable(edges, ["SYNC@A.TEST"])) == want, right
+        assert intel._reach_all(edges, ["SYNC@A.TEST"])[0]["SYNC@A.TEST"].bit_count() == want, right
+
+    # the shared searches give what one plain search per account gives, cycles included
+    rnd = random.Random(7)
+    for _ in range(300):
+        names = [str(i) for i in range(rnd.randint(2, 12))]
+        edges = [(rnd.choice(names), rnd.choice(names), rnd.choice("ab")) for _ in range(rnd.randint(1, 25))]
+        targets = rnd.sample(names, rnd.randint(1, 2))
+        mask, bit = intel._reach_all(edges, names)
+        got = {(p["path"][0], p["path"][-1]): p for p in attackpaths.find_paths(edges, names, targets)}
+        want = {}
+        for s in names:
+            assert {n for n in names if mask[s] >> bit[n] & 1} == intel.reachable(edges, [s]), (s, edges)
+            ring, seen = {s}, {s}
+            for depth in range(1, 7):
+                ring = {d for a, d, _ in edges if a in ring} - seen
+                seen |= ring
+                want.update({(s, t): depth for t in ring if t in targets and s not in targets})
+        assert {k: p["length"] for k, p in got.items()} == want, edges
+        for p in got.values():
+            hops = list(zip(p["path"][0::2], p["path"][2::2], p["path"][1::2]))
+            assert len(hops) == p["length"] and set(hops) <= set(edges), p
+
+
 def check_speed():
     """A big engagement must not freeze the console: this runs on every refresh."""
     hosts = [_host(f"10.0.{i // 250}.{i % 250}", 22, 80, 445, names=[f"h{i}.acme.test"]) for i in range(1000)]
@@ -95,9 +126,23 @@ def check_speed():
     took = time.perf_counter() - t
     assert took < 5 and res["hosts"][0]["findings"] == 10, took
 
+    # a dumped domain: every user owned, everybody admin on a few machines
+    users = [f"U{i}@A.TEST" for i in range(5000)]
+    edges = [(u, "DOMAIN USERS@A.TEST", "MemberOf") for u in users]
+    edges += [(u, f"G{i % 700}@A.TEST", "MemberOf") for i, u in enumerate(users)]
+    edges += [(f"G{i}@A.TEST", f"C{i}.A.TEST", "AdminTo") for i in range(700)]
+    edges += [("DOMAIN USERS@A.TEST", f"C{i}.A.TEST", "AdminTo") for i in range(0, 700, 9)]
+    edges += [(f"C{i % 700}.A.TEST", u, "HasSession") for i, u in enumerate(users)] + [("C9.A.TEST", "DA@A.TEST", "HasSession")]
+    nodes = [{"name": u, "owned": 1, "high_value": 0} for u in users] + [{"name": "DA@A.TEST", "owned": 0, "high_value": 1}]
+    t = time.perf_counter()
+    res = _run([], nodes=nodes, edges=edges)
+    took = time.perf_counter() - t
+    assert took < 10 and res["reachability"][0]["hits_high_value"] == ["DA@A.TEST"], took
+
 
 if __name__ == "__main__":
     check_scope()
     check_host_match()
+    check_paths()
     check_speed()
     print("test_state_intel: all passed")
