@@ -11,14 +11,11 @@ import parsers
 
 
 def _store(conn, eid: int, creds: list[dict], tool: str, label: str) -> dict:
-    n = 0
-    for c in creds:
-        if c.get("valid"):
+    with conn.transaction():  # an import that fails halfway leaves nothing behind
+        for c in creds:
             db.add_credential(conn, eid, c, tool)
-            n += 1
-    conn.commit()
-    db.add_event(conn, eid, "INFO", f"{label}: {n} accounts (identity only — no hashes/passwords stored)")
-    return {"credentials_added": n}
+        db.add_event(conn, eid, "INFO", f"{label}: {len(creds)} accounts (identity only — no hashes/passwords stored)")
+    return {"credentials_added": len(creds)}
 
 
 def ingest_secretsdump(conn, eid: int, text: str) -> dict:

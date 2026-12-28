@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import codecs
 import functools
+import ipaddress
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -138,6 +139,14 @@ def _host_of(url) -> str | None:
         return None
 
 
+def _is_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
 def _port(value) -> int:
     port = int(value)
     if not 0 <= port <= 65535:
@@ -251,7 +260,10 @@ def parse_ffuf_json(data: str) -> list[dict]:
 
 
 # a validated-credential line, e.g.:  SMB  10.10.10.12  445  DC01  [+] acme.test\alice:Password1! (Pwn3d!)
-_NXC_CRED = re.compile(r"\[\+\]\s+(?:(?P<domain>[^\\/\s:]+)[\\/])?(?P<user>[^:\s]+):")
+# (ssh and ftp have no domain; with a domain the name may hold spaces)
+_NXC_LINE = re.compile(r"(?P<proto>\S+)\s+(?P<host>\S+)\s+\d+\s")
+_NXC_MARK = re.compile(r"\[[-+*!]\]")
+_NXC_CRED = re.compile(r"\s+(?:(?P<domain>[^\\/\s:]+)[\\/](?P<user>[^\\/:]+)|(?P<local>[^\\/\s:]+)):")
 
 
 @_parser("NetExec", may_be_empty=True)
@@ -261,23 +273,24 @@ def parse_netexec(data: str) -> list[dict]:
     Only lines marking a successful auth ("[+]") are kept. The password is
     deliberately NOT captured — we record which user works on which host, never
     the secret itself. Admin access is flagged from the "(Pwn3d!)" marker.
+    "(Guest)" is not a valid login: that server lets any name and password in.
     """
     out: list[dict] = []
     for line in _lines(data):
-        if "[+]" not in line:
+        head, marks = _NXC_LINE.match(line), list(_NXC_MARK.finditer(line))
+        # NetExec writes one marker per line. A second one was put there by the server, in its name or
+        # its version, to look like a login.
+        if not head or len(marks) != 1 or marks[0][0] != "[+]":
             continue
-        parts = line.split()
-        if len(parts) < 2:
-            continue
-        m = _NXC_CRED.search(line)
-        if not m:
+        m = _NXC_CRED.match(line, marks[0].end())
+        if not m or " (Guest)" in line:
             continue
         out.append({
-            "protocol": parts[0].lower(),
-            "host": parts[1],
-            "domain": m.group("domain"),
-            "user": m.group("user"),
-            "admin": "pwn3d" in line.lower(),
+            "protocol": head["proto"].lower(),
+            "host": head["host"],
+            "domain": m["domain"],
+            "user": m["user"] or m["local"],
+            "admin": " (Pwn3d!)" in line,
             "valid": True,
         })
     return out
@@ -587,7 +600,8 @@ def parse_testssl(data: str) -> list[dict]:
     return out
 
 
-_SMB_SHARE = re.compile(r"^\s+(?P<share>\S+)\s+(?P<perm>READ, WRITE|READ ONLY|READ|WRITE|NO ACCESS)")
+_SMB_HOST = re.compile(r"\[\+\]\s*IP:\s*(\S+):\d+\b")
+_SMB_PERMS = {"READ, WRITE", "READ ONLY", "READ", "WRITE", "WRITE ONLY"}
 
 
 @_parser("smbmap")
@@ -595,15 +609,18 @@ def parse_smbmap(data: str) -> list[dict]:
     """smbmap -H output -> share findings (readable/writable shares)."""
     out, host = [], None
     for line in _lines(data):
-        ip = re.search(r"IP:\s*(\S+?):", line)
+        ip = _SMB_HOST.match(line)   # only at the start: a share comment may hold "IP: ..." too
         if ip:
             host = ip.group(1)
-        m = _SMB_SHARE.match(line)
-        if m and m.group("perm") != "NO ACCESS":
-            perm = m.group("perm")
-            out.append({"name": f"SMB share: {m.group('share')} [{perm}]",
+        # share (may hold spaces), permissions, comment
+        cells = [c.strip() for c in re.split(r"\t|  +", line) if c.strip()]
+        if host and line[:1].isspace() and len(cells) > 1 and cells[1] in _SMB_PERMS:
+            share, perm = cells[:2]
+            out.append({"name": f"SMB share: {share} [{perm}]",
                         "severity": "high" if "WRITE" in perm else "medium",
-                        "host": host, "matched_at": m.group("share"), "template": None})
+                        "host": host, "matched_at": share, "template": None})
+    if not host and "Detected 0 hosts" not in data:
+        raise BadOutput("it got no session on the host")
     return out
 
 
@@ -616,10 +633,12 @@ def parse_snmp(data: str) -> list[dict]:
     out = []
     for line in _lines(data):
         m = _SNMP.match(line.strip())
-        if m:
+        if m and _is_ip(m.group("ip")):
             out.append({"name": f"SNMP community '{m.group('comm')}' accepted", "severity": "high",
                         "host": m.group("ip"), "matched_at": m.group("rest")[:160] or "SNMP responded",
                         "template": None})
+    if not out and "Scanning" not in data:
+        raise BadOutput("no onesixtyone line in it")
     return out
 
 
@@ -665,16 +684,19 @@ def parse_wpscan(data: str) -> list[dict]:
     return out
 
 
-_SQLMAP_PARAM = re.compile(r"Parameter:\s*(?P<param>\S+)\s*\((?P<method>\w+)\)")
+# "id (GET)", "User-Agent (User-Agent)", "JSON id ((custom) POST)"
+_SQLMAP_PARAM = re.compile(r"Parameter: (?P<param>.+) \((?P<method>(?:\(custom\) )?[\w-]+)\)")
 _SQLMAP_TYPE = re.compile(r"^\s*Type:\s*(?P<type>.+)$")
 
 
 @_parser("sqlmap")
 def parse_sqlmap(data: str) -> list[dict]:
-    """sqlmap output -> findings (one per injectable parameter)."""
+    """sqlmap output -> findings (one per injectable parameter).
+
+    [CRITICAL] is how sqlmap gives up. It uses it also for "tested, and not injectable"."""
     out, cur = [], None
     for line in _lines(data):
-        m = _SQLMAP_PARAM.search(line)
+        m = _SQLMAP_PARAM.fullmatch(line.strip())
         if m:
             cur = (m.group("param"), m.group("method"))
             continue
@@ -683,6 +705,10 @@ def parse_sqlmap(data: str) -> list[dict]:
             out.append({"name": f"SQL injection: parameter '{cur[0]}' ({cur[1]})", "severity": "high",
                         "host": None, "matched_at": t.group("type").strip(), "template": "SQLi"})
             cur = None   # first type per parameter is enough
+    if not out and "not appear to be injectable" not in data:
+        why = next((x.split("[CRITICAL]", 1)[1].strip() for x in _lines(data) if "[CRITICAL]" in x), None)
+        if why:
+            raise BadOutput(f"it gave up: {why[:200]}")
     return out
 
 
@@ -787,7 +813,8 @@ def parse_zap(data: str) -> list[dict]:
 # IMPORTANT: none of these capture a password or hash. They record identities
 # only — which account was found/validated/captured — never the secret itself.
 
-_KERB_LOGIN = re.compile(r"VALID LOGIN:\s*(?:(?P<domain>[^\\/]+)[\\/])?(?P<user>[^:\s]+):")
+# "[+] VALID LOGIN:\t user@domain:password". The name ends at the first ":", the rest is the password
+_KERB_LOGIN = re.compile(r"\[\+\] VALID LOGIN(?: WITH ERROR)?:\s+(?P<who>[^:\s]+):")
 
 
 @_parser("kerbrute")
@@ -795,15 +822,29 @@ def parse_kerbrute(data: str) -> list[dict]:
     """kerbrute output -> credentials for VALID LOGIN lines (password NOT stored)."""
     out = []
     for line in _lines(data):
-        m = _KERB_LOGIN.search(line)
+        m = _KERB_LOGIN.search(line[:1000])
         if m:
-            out.append({"protocol": "kerberos", "host": m.group("domain") or "",
-                        "domain": m.group("domain"), "user": m.group("user").strip(),
+            who = m["who"].replace("/", "\\")
+            if "\\" in who:
+                domain, user = who.split("\\", 1)
+            else:
+                user, _, domain = who.partition("@")
+            out.append({"protocol": "kerberos", "host": domain, "domain": domain or None, "user": user,
                         "admin": False, "valid": True})
+    if not out and "Done! Tested" not in data:
+        raise BadOutput("it did not finish")
     return out
 
 
-_SPN_HASH = re.compile(r"\$krb5tgs\$\d+\$\*(?P<user>[^$*]+)\$(?P<domain>[^$]+)\$")
+def _roast_failed(data: str) -> None:
+    """impacket prints its errors to stdout, next to an empty result."""
+    if "No entries found" not in data and "doesn't have UF_DONT_REQUIRE_PREAUTH" not in data:
+        why = next((x.strip()[3:].strip() for x in _lines(data) if x.strip().startswith("[-]")), "no ticket in it")
+        raise BadOutput(why[:200])
+
+
+# RC4: $krb5tgs$23$*user$REALM$spn*$...   AES: $krb5tgs$18$user$REALM$*spn*$...
+_SPN_HASH = re.compile(r"\$krb5tgs\$\d+\$\*?(?P<user>[^$*]+\$?)\$(?P<domain>[^$*]+)\$")
 
 
 @_parser("GetUserSPNs")
@@ -811,15 +852,18 @@ def parse_getuserspns(data: str) -> list[dict]:
     """impacket GetUserSPNs output -> Kerberoastable findings (TGS hash NOT stored)."""
     out, seen = [], set()
     for line in _lines(data):
-        m = _SPN_HASH.search(line)
-        if m and m.group("user") not in seen:
-            seen.add(m.group("user"))
+        m = _SPN_HASH.match(line.strip())
+        if m and m.groups() not in seen:
+            seen.add(m.groups())
             out.append({"name": f"Kerberoastable: {m.group('user')}@{m.group('domain')}", "severity": "high",
                         "host": None, "matched_at": "TGS ticket captured — crack offline", "template": "T1558.003"})
+    if not out:
+        _roast_failed(data)
     return out
 
 
-_ASREP_HASH = re.compile(r"\$krb5asrep\$\d+\$(?P<user>[^@]+)@(?P<domain>[^:]+):")
+# $krb5asrep$23$user@REALM:...   AES: $krb5asrep$18$user$REALM$...   -format john has no number
+_ASREP_HASH = re.compile(r"\$krb5asrep\$(?:\d+\$)?(?P<user>[^@:$]+)[@$](?P<domain>[^:$]+)[:$]")
 
 
 @_parser("GetNPUsers")
@@ -827,11 +871,13 @@ def parse_getnpusers(data: str) -> list[dict]:
     """impacket GetNPUsers output -> AS-REP roastable findings (hash NOT stored)."""
     out, seen = [], set()
     for line in _lines(data):
-        m = _ASREP_HASH.search(line)
-        if m and m.group("user") not in seen:
-            seen.add(m.group("user"))
+        m = _ASREP_HASH.match(line.strip())
+        if m and m.groups() not in seen:
+            seen.add(m.groups())
             out.append({"name": f"AS-REP roastable: {m.group('user')}@{m.group('domain')}", "severity": "high",
                         "host": None, "matched_at": "no Kerberos pre-auth — crack offline", "template": "T1558.004"})
+    if not out:
+        _roast_failed(data)
     return out
 
 
@@ -845,27 +891,37 @@ def parse_secretsdump(data: str) -> list[dict]:
     out = []
     for line in _lines(data):
         m = _SECRETSDUMP.match(line.strip())
-        if m:
+        if m and not re.search(r"_history\d+$", m["user"]):   # an old password of the same account
             user = m.group("user")
             out.append({"protocol": "ntlm", "host": m.group("domain") or "", "domain": m.group("domain"),
                         "user": user, "admin": m.group("rid") == "500" or user.lower() == "administrator",
                         "valid": True})
+    if not out:
+        raise BadOutput("no account line in it")
     return out
 
 
-_RESP_USER = re.compile(r"NTLMv2-SSP Username\s*:\s*(?:(?P<domain>[^\\/]+)[\\/])?(?P<user>\S+)", re.I)
+# "[SMB] NTLMv2-SSP Username : ACME\bob". Also NTLMv1, and "Basic" or "Cleartext" for passwords sent open.
+# The session log puts the time and " - " in front.
+_RESP_USER = re.compile(r"(?:[^\[]{0,40} - )?\[[\w-]+\]\s+(?P<kind>[\w-]+) Username\s*:\s*"
+                        r"(?:(?P<domain>[^\\/:]+)[\\/])?(?P<user>\S[^\\/:]*)$", re.I)
 
 
 @_parser("Responder")
 def parse_responder(data: str) -> list[dict]:
-    """Responder log -> credentials for captured NetNTLM identities (hash NOT stored)."""
+    """Responder log -> the accounts it captured (hash or password NOT stored).
+
+    valid is False: a captured challenge proves that someone used the account, not that we can."""
     out, seen = [], set()
     for line in _lines(data):
-        m = _RESP_USER.search(line)
+        m = _RESP_USER.match(line.strip())
         if m and (m.group("domain"), m.group("user")) not in seen:
             seen.add((m.group("domain"), m.group("user")))
-            out.append({"protocol": "netntlm", "host": m.group("domain") or "", "domain": m.group("domain"),
-                        "user": m.group("user"), "admin": False, "valid": True})
+            out.append({"protocol": "netntlm" if m["kind"].upper().startswith("NTLM") else m["kind"].lower(),
+                        "host": m.group("domain") or "", "domain": m.group("domain"),
+                        "user": m.group("user"), "admin": False, "valid": False})
+    if not out and not re.search(r"^\s*\[[\w+*!-]+\]", data, re.M):
+        raise BadOutput("no Responder line in it")
     return out
 
 
@@ -909,12 +965,15 @@ def parse_pingcastle(data: str) -> list[dict]:
     return out
 
 
+_POT_LINE = re.compile(r"[^\s:]{13,}:|[^\s:]*::[^\s:]*:[0-9a-fA-F]{16}:")   # a hash, or a NetNTLM "user::domain:..."
+
+
 @_parser("hashcat")
 def parse_hashcat_potfile(data: str) -> list[dict]:
     """hashcat potfile -> a single count finding. Plaintext and hashes are NOT stored."""
-    n = sum(1 for line in _lines(data) if ":" in line and line.strip())
+    n = sum(1 for line in _lines(data) if _POT_LINE.match(line))
     if not n:
-        return []
+        raise BadOutput("no hash:password line in it")
     return [{"name": f"{n} password hash(es) cracked offline", "severity": "high", "host": None,
              "matched_at": "hashcat potfile (plaintext not stored)", "template": "T1110.002"}]
 
@@ -978,7 +1037,7 @@ def parse_linpeas(data: str) -> list[dict]:
         if not line.startswith("[+]"):
             continue
         text = line[3:].strip()
-        low = text.lower()
+        low = text.lower().replace("less probable", "")
         sev = ("high" if ("99%" in low or "probable" in low or "pwnkit" in low) else
                "medium" if "possible" in low else "info")
         cve = _CVE_RE.search(text)

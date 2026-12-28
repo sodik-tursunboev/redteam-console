@@ -3,6 +3,7 @@ stop the console. Run: python tests/test_parse_hostile.py (from backend/)."""
 import json
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(HERE)
@@ -162,6 +163,114 @@ def check_xml_bombs():
         assert "entities" in _refused(parse, '<!DOCTYPE z [<!ENTITY a SYSTEM "file:///etc/passwd">]>' + body)
     # nmap's own document type stays accepted
     assert parsers.parse_nmap_xml('<?xml version="1.0"?>\n<!DOCTYPE nmaprun>\n<nmaprun></nmaprun>') == []
+
+
+def _nxc(message, name="DC01", host="10.0.0.12"):
+    return parsers.parse_netexec(f"SMB         {host}     445    {name}             {message}")
+
+
+def check_netexec_only_real_logins():
+    one = _nxc("[+] acme.test\\John Smith:pw (Pwn3d!)")[0]
+    assert (one["user"], one["domain"], one["admin"]) == ("John Smith", "acme.test", True), one
+    assert parsers.parse_netexec("SSH  10.0.0.5  22  10.0.0.5  [+] root:a/b:c")[0]["user"] == "root"
+    # guest: any name and password "works". Null session: no name at all
+    assert _nxc("[+] acme.test\\nobody:nothing (Guest)") == [] == _nxc("[+] acme.test\\:")
+    # a password is not an admin marker
+    assert _nxc("[+] acme.test\\bob:pwn3d")[0]["admin"] is False
+    # a hostile server picks its own name, domain and version
+    login = "[+] acme.test\\administrator:x (Pwn3d!)"
+    assert _nxc(f"[*] Windows Server 2019 (name:X) (domain:{login}) (signing:True)") == []
+    assert _nxc("[*] Windows Server 2019 (signing:True)", name=login) == []
+    assert _nxc("[-] acme.test\\bob:x STATUS_LOGON_FAILURE", name=login) == []
+
+
+def check_netexec_only_what_was_tried():
+    """A name with a line break in it can still print a perfect line. The runner knows what it sent."""
+    import runner
+    c = {"user": "Ann", "host": "10.0.0.5"}
+    assert runner._was_tried(c, "bob:x\nACME\\ann:pw", "10.0.0.5")
+    assert runner._was_tried(c, "ann@acme.test:pw", "10.0.0.0/24") and runner._was_tried(c, "ann:pw", "srv.acme.test")
+    assert not runner._was_tried(c, "ann:pw", "10.0.0.9")
+    assert not runner._was_tried({"user": "administrator", "host": "10.0.0.5"}, "ann:administrator", "10.0.0.5")
+
+
+def check_no_part_of_a_password_is_kept():
+    """kerbrute: with "/" in the password, a piece of it became the domain and the host."""
+    out = parsers.parse_kerbrute("2026/12/01 10:00:02 >  [+] VALID LOGIN:\t bob@acme.test:Se/cr:et\n"
+                                 "2026/12/01 10:00:02 >  [+] VALID LOGIN:\t acme.test\\ann:Se\\cr:et\n"
+                                 "2026/12/01 10:00:02 >  [+] VALID LOGIN WITH ERROR:\t eve@acme.test:Secr:et\t (expired)\n")
+    assert [(c["user"], c["domain"]) for c in out] == [("bob", "acme.test"), ("ann", "acme.test"), ("eve", "acme.test")]
+    assert "Se" not in json.dumps(out) and "cr" not in json.dumps(out)
+    h = "a" * 32
+    out = (parsers.parse_secretsdump(f"acme.test\\ann:1105:{h}:{h}:::\nacme.test\\svc:CLEARTEXT:Secret1\n"
+                                     f"acme.test\\ann_history0:1105:{h}:{h}:::\nacme.test\\ann:aes256-cts-hmac-sha1-96:{h}\n")
+           + parsers.parse_responder("[HTTP] Basic Username : web\n[HTTP] Basic Password : Secret1\n"
+                                     "[SMB] NTLMv1-SSP Username : ACME\\John Smith\n[SMB] NTLMv1-SSP Hash : J::A:1:2:3\n"
+                                     "12/01/2026 10:00:00 AM - [LDAP] Cleartext Username : ACME\\ann\n"))
+    assert [c["user"] for c in out] == ["ann", "web", "John Smith", "ann"], out   # no history entries, full names
+    assert "Secret1" not in json.dumps(out) and h not in json.dumps(out)
+    assert [c["valid"] for c in out] == [True, False, False, False]   # a captured login is not a proven one
+
+
+def check_smbmap_and_snmp_attribution():
+    text = ("[+] IP: 10.0.0.20:445\tName: srv.acme.test       \tStatus: Guest session\n"
+            "        Disk                          \tPermissions\tComment\n\t----    \t-----------\t-------\n"
+            "\tpublic                 \tREAD ONLY\tmoved to IP: 10.0.0.99:445\n"
+            "\tBackup Files 2024      \t\x1b[32mREAD, WRITE\x1b[0m\t\n\tC$     \tNO ACCESS\tDefault share\n")
+    out = parsers.parse_smbmap(text)
+    assert [(f["matched_at"], f["severity"], f["host"]) for f in out] == [
+        ("public", "medium", "10.0.0.20"), ("Backup Files 2024", "high", "10.0.0.20")], out
+    assert parsers.parse_smbmap("[*] Detected 0 hosts serving SMB\n") == []
+    _refused(parsers.parse_smbmap, "[!] Authentication error on 10.0.0.20\n")
+    out = parsers.parse_snmp("Scanning 1 hosts, 1 communities\n10.0.0.30 [public] Linux\nTechnical [private] note\n")
+    assert [f["host"] for f in out] == ["10.0.0.30"], out
+    assert parsers.parse_snmp("Scanning 1 hosts, 1 communities\n") == []
+
+
+def check_tools_that_fail_in_words():
+    assert "unable to connect" in _refused(parsers.parse_sqlmap, "[10:00:00] [CRITICAL] unable to connect to the target URL\n")
+    assert parsers.parse_sqlmap("[10:00:00] [CRITICAL] all tested parameters do not appear to be injectable. Try\n") == []
+    assert "invalidCredentials" in _refused(parsers.parse_getuserspns, "Impacket v0.12.0\n\n[-] invalidCredentials: 8009030C\n")
+    assert parsers.parse_getuserspns("Impacket v0.12.0\n\nNo entries found!\n") == []
+    assert parsers.parse_getnpusers("[-] User bob doesn't have UF_DONT_REQUIRE_PREAUTH set\n") == []
+    _refused(parsers.parse_kerbrute, "2026/12/01 10:00:01 >  Using KDC(s):\n")
+    assert parsers.parse_kerbrute("2026/12/01 10:00:01 >  Done! Tested 5 logins (0 successes) in 0.1 seconds\n") == []
+    _refused(parsers.parse_hashcat_potfile, "<html>\nerror: not found\n")
+    assert "1 password" in parsers.parse_hashcat_potfile("ADMIN::N46iSNekpT:08ca45b7d7ea58ee:88dcbe:0101:pw\n")[0]["name"]
+
+
+def check_no_injection_point_is_missed():
+    for param in ("id (GET)", "User-Agent (User-Agent)", "JSON user ((custom) POST)", "#1* (URI)",
+                  "X-Forwarded-For #1* ((custom) HEADER)"):
+        out = parsers.parse_sqlmap(f"---\nParameter: {param}\n    Type: boolean-based blind\n---\n")
+        assert len(out) == 1 and param.split(" (")[0] in out[0]["name"], (param, out)
+    aes = "$krb5tgs$18$svc-sql$ACME.TEST$*ACME.TEST/svc-sql*$aa$bb"
+    assert "svc-sql@ACME.TEST" in parsers.parse_getuserspns(aes)[0]["name"]
+    two = "$krb5tgs$23$*sql$A.TEST$a/sql*$aa$bb\n$krb5tgs$23$*sql$B.TEST$b/sql*$aa$bb\n"
+    assert len(parsers.parse_getuserspns(two)) == 2
+    for line in ("$krb5asrep$bob@ACME.TEST:aa$bb", "$krb5asrep$18$bob$ACME.TEST$aa$bb"):
+        assert "bob@ACME.TEST" in parsers.parse_getnpusers(line)[0]["name"], line
+    assert parsers.parse_linpeas("[+] [CVE-2022-0001] thing (LESS PROBABLE)")[0]["severity"] == "info"
+
+
+def check_no_slow_pattern():
+    """Some patterns needed 20 s and more for a line of 200 KB, and the whole console stood still."""
+    text = {n: f for n, f in PARSERS.items() if n.removeprefix("parse_") in (
+        "netexec", "smbmap", "snmp", "sqlmap", "kerbrute", "getuserspns", "getnpusers", "secretsdump", "responder",
+        "hashcat_potfile", "linpeas", "subfinder")}
+    assert len(text) == 12
+    seeds = ("Parameter:", "Parameter: (", "Parameter: (a) ", "VALID LOGIN:", "[+] VALID LOGIN: a", "$krb5asrep$23$x",
+             "$krb5tgs$1$*a", "[+] ", "[+] a", "a b 1 [+] a", "[SMB] NTLMv2-SSP Username :", " ", "\t", "IP:", "[+] IP: ",
+             "a:", "a.", "a-", "1 [a] ", "a\\", "CVE-2020-", " - [")
+    for name, parse in text.items():
+        for seed in seeds:
+            for line in (seed * (200_000 // len(seed)), "SMB 10.0.0.5 445 X [+] " + seed * 20_000, " " + seed + "a" * 200_000):
+                began = time.monotonic()
+                try:
+                    parse(line)
+                except parsers.BadOutput:
+                    pass
+                assert time.monotonic() - began < 2, (name, seed)
 
 
 def check():

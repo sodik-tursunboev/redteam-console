@@ -13,6 +13,7 @@ ignores what it doesn't need.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import socket
@@ -240,6 +241,14 @@ def _netexec_live(target: str, creds: str, protocol: str, timeout: int) -> tuple
             os.unlink(path)
 
 
+def _was_tried(c: dict, creds: str, target: str) -> bool:
+    """A server picks the name that nxc prints for it, so it can print a login line of its own. Keep
+    only accounts we sent, on the address we sent them to."""
+    names = {re.split(r"[\\/]", x.split(":", 1)[0].strip())[-1].split("@")[0].lower()
+             for x in creds.splitlines() if ":" in x}
+    return c["user"].lower() in names and (scope.is_name(target) or scope.in_scope(c["host"], [target]))
+
+
 # What each tool is given of the checked target. Everything else gets the bare host (or range).
 _URL_TOOLS = {"nuclei", "ffuf", "httpx", "whatweb", "gowitness", "nikto", "testssl",
               "feroxbuster", "wpscan", "sqlmap", "dalfox", "arjun"}
@@ -351,7 +360,6 @@ def _store(conn, eid: int, tool: str, kind: str, parsed: list[dict]) -> str:
         for f in parsed:
             db.add_finding(conn, eid, tool, f)
         summary = f"{len(parsed)} findings"
-    conn.commit()
     return summary
 
 
@@ -427,9 +435,14 @@ def run_tool(conn, eng: dict, tool: str, target: str,
             parsed = spec["parse"](raw)
         except parsers.BadOutput as exc:
             raise _NoResult(f"exit code {code}, {exc}" if code else str(exc)) from exc
+        ignored = ""
+        if want_live and tool == "netexec":
+            count, parsed = len(parsed), [c for c in parsed if _was_tried(c, creds, target)]
+            ignored = f", {count - len(parsed)} ignored: not a login that was tried" if count > len(parsed) else ""
         if code and not parsed:  # not on its own: ssh-audit, testssl and wpscan use it for "found something"
             raise _NoResult(f"exit code {code} and no result")
-        summary = _store(conn, eng["id"], tool, spec["kind"], parsed)
+        with conn.transaction():  # a result that fails halfway leaves nothing behind
+            summary = _store(conn, eng["id"], tool, spec["kind"], parsed) + ignored
     except Exception as exc:  # the target may have been touched, so the timeline must say so
         why = (f"timed out after {timeout} s" if isinstance(exc, subprocess.TimeoutExpired)
                else str(exc) if isinstance(exc, _NoResult) else f"no readable result ({type(exc).__name__})")
