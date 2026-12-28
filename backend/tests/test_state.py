@@ -1,5 +1,6 @@
 """Workspace store: audit chain under load, tampering, atomic imports, isolation.
 Run: python tests/test_state.py."""
+import datetime
 import json
 import os
 import subprocess
@@ -117,6 +118,11 @@ def check_tampering():
         assert v["ok"] is False and v["broken_at"] is not None, (sql, v)
         db.add_event(conn, eid, "INFO", "business as usual")         # going on must not hide it
         assert db.verify_timeline(conn, eid)["ok"] is False, sql
+
+    # the time says which zone it is in: the rest of the workspace is in UTC
+    conn, eid = fresh()
+    stamp = db.get_timeline(conn, eid)[0]["created_at"]
+    assert datetime.datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S %z").utcoffset() is not None, stamp
 
     # fields cannot be shifted into each other
     assert db._event_hash("", 1, "RUN", "a,b", "c") != db._event_hash("", 1, "RUN", "a", "b,c")

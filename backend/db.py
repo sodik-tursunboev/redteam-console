@@ -322,7 +322,7 @@ def add_event(conn, eid: int, kind: str, message: str) -> None:
     Reading the last hash and adding the next one is one step: two runs that finish together
     would otherwise both build on the same event, and the log would look tampered with."""
     with conn.transaction():
-        created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        created_at = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
         eng = conn.execute("SELECT audit_head FROM engagements WHERE id=?", (eid,)).fetchone()
         last = conn.execute("SELECT hash FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 1", (eid,)).fetchone()
         prev_hash = (last["hash"] if last and last["hash"] else "")
