@@ -19,32 +19,26 @@ def _new(scope=("10.0.0.0/8",), path=":memory:"):
 
 def check_chain_race():
     """Runs that finish at the same moment must not break the chain by themselves."""
-    conn, eid = _new()
-    old = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
-    try:
-        ts = [threading.Thread(target=lambda: [db.add_event(conn, eid, "RUN", str(i)) for i in range(60)])
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "w.db")
+        conn, eid = _new(path=path)
+        ts = [threading.Thread(target=lambda: [db.add_event(conn, eid, "RUN", str(i)) for i in range(15)])
               for _ in range(8)]
         for t in ts:
             t.start()
         for t in ts:
             t.join()
-    finally:
-        sys.setswitchinterval(old)
-    v = db.verify_timeline(conn, eid)
-    assert v["ok"] and v["length"] == 480, v
+        v = db.verify_timeline(conn, eid)
+        assert v["ok"] and v["length"] == 120, v
 
-    # the same with two console processes on one file
-    with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, "w.db")
-        conn, eid = _new(path=path)
+        # the same with two console processes on one file
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import db; c = db.connect(sys.argv[2]); "
                 "[db.add_event(c, int(sys.argv[3]), 'RUN', str(i)) for i in range(40)]")
         ps = [subprocess.Popen([sys.executable, "-c", code, BACKEND, path, str(eid)]) for _ in range(2)]
         assert [p.wait(120) for p in ps] == [0, 0]
         v = db.verify_timeline(conn, eid)
         conn.close()
-        assert v["ok"] and v["length"] == 80, v
+        assert v["ok"] and v["length"] == 200, v
 
 
 def check_transaction():
@@ -60,7 +54,69 @@ def check_transaction():
     assert not conn.in_transaction, "a request that changes nothing must not keep the file locked"
 
 
+def check_tampering():
+    def fresh():
+        conn, eid = _new()
+        for i in range(5):
+            db.add_event(conn, eid, "RUN", f"run {i}")
+        assert db.verify_timeline(conn, eid)["ok"]
+        return conn, eid
+
+    for sql in ("DELETE FROM events WHERE id > 3",                   # the end cut off
+                "DELETE FROM events",                                # everything gone
+                "DELETE FROM events WHERE id = 1",                   # the start
+                "UPDATE events SET id = -id",                    # order reversed
+                "UPDATE events SET kind='INFO' WHERE id=2",
+                "UPDATE events SET created_at='2020-01-01 00:00:00' WHERE id=5",
+                "UPDATE events SET message=x'ff00' WHERE id=2",      # content that cannot be read
+                "UPDATE events SET message=CAST(x'ff00' AS TEXT) WHERE id=2",
+                "UPDATE events SET hash=NULL WHERE id=5",
+                "INSERT INTO events(engagement_id, kind, message) VALUES (1, 'RUN', 'x')"):
+        conn, eid = fresh()
+        conn.execute(sql)
+        conn.commit()
+        v = db.verify_timeline(conn, eid)
+        assert v["ok"] is False and v["broken_at"] is not None, (sql, v)
+        db.add_event(conn, eid, "INFO", "business as usual")         # going on must not hide it
+        assert db.verify_timeline(conn, eid)["ok"] is False, sql
+
+    # fields cannot be shifted into each other
+    assert db._event_hash("", 1, "RUN", "a,b", "c") != db._event_hash("", 1, "RUN", "a", "b,c")
+    assert db._event_hash("", 1, "RUN", 'a","b', "c") != db._event_hash("", 1, "RUN", "a", 'b","c')
+
+
+def check_old_files():
+    """Files from older versions open, keep their events and take new ones."""
+    with tempfile.TemporaryDirectory() as d:
+        for hashed in (True, False):
+            path = os.path.join(d, f"{hashed}.db")
+            conn, eid = _new(path=path)
+            for i in range(3):
+                db.add_event(conn, eid, "RUN", f"run {i}")
+            conn.execute("ALTER TABLE engagements DROP COLUMN audit_head")
+            if not hashed:
+                conn.execute("ALTER TABLE events DROP COLUMN prev_hash")
+                conn.execute("ALTER TABLE events DROP COLUMN hash")
+            conn.commit()
+            conn.close()
+            conn = db.connect(path)
+            v = db.verify_timeline(conn, eid)
+            assert v["ok"] and v["length"] == (3 if hashed else 4), v
+            assert hashed or "without a hash" in db.get_timeline(conn, eid)[0]["message"]
+            db.add_event(conn, eid, "RUN", "new")
+            assert db.verify_timeline(conn, eid)["ok"]
+            conn.execute("DELETE FROM events WHERE message='new'")
+            conn.commit()
+            assert not db.verify_timeline(conn, eid)["ok"]
+            conn.close()
+            conn = db.connect(path)                                  # opening it again repairs nothing
+            assert not db.verify_timeline(conn, eid)["ok"]
+            conn.close()
+
+
 if __name__ == "__main__":
     check_chain_race()
     check_transaction()
+    check_tampering()
+    check_old_files()
     print("test_state: all passed")

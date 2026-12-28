@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS engagements(
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
   scope TEXT NOT NULL DEFAULT '[]',            -- JSON array of scope entries
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  audit_head TEXT NOT NULL DEFAULT ''          -- hash of the newest event, so a cut-off end shows
 );
 CREATE TABLE IF NOT EXISTS hosts(
   id INTEGER PRIMARY KEY,
@@ -186,7 +187,35 @@ def connect(path: str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn) -> None:
+    """Bring a file written by an older version up to date."""
+    def missing(table, col):
+        return col not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+    with conn.transaction():
+        if missing("events", "hash"):  # from before the hash chain: chain what is there, and say so
+            for col in ("prev_hash", "hash"):
+                conn.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
+            heads: dict[int, str] = {}
+            counts: dict[int, int] = {}
+            for r in conn.execute("SELECT * FROM events ORDER BY id").fetchall():
+                eid, prev = r["engagement_id"], heads.get(r["engagement_id"], "")
+                heads[eid] = _event_hash(prev, eid, r["kind"], r["message"], r["created_at"])
+                counts[eid] = counts.get(eid, 0) + 1
+                conn.execute("UPDATE events SET prev_hash=?, hash=? WHERE id=?", (prev, heads[eid], r["id"]))
+        else:
+            counts = {}
+        if missing("engagements", "audit_head"):
+            conn.execute("ALTER TABLE engagements ADD COLUMN audit_head TEXT NOT NULL DEFAULT ''")
+            conn.execute("UPDATE engagements SET audit_head = COALESCE((SELECT hash FROM events "
+                         "WHERE engagement_id = engagements.id ORDER BY id DESC LIMIT 1), '')")
+        for eid, n in counts.items():
+            add_event(conn, eid, "INFO", f"database upgraded: the {n} events before this one were written "
+                                         "without a hash and were hashed now")
 
 
 # --- engagements ---------------------------------------------------------
@@ -260,8 +289,9 @@ def add_credential(conn, eid: int, c: dict, tool: str) -> None:
     )
 
 
-def _event_payload(eid: int, kind: str, message: str, created_at: str) -> str:
-    return json.dumps([eid, kind, message, created_at], separators=(",", ":"))
+def _event_hash(prev_hash: str, eid: int, kind: str, message: str, created_at: str) -> str:
+    row = json.dumps([eid, kind, message, created_at], separators=(",", ":"))
+    return hashlib.sha256((prev_hash + row).encode()).hexdigest()
 
 
 def add_event(conn, eid: int, kind: str, message: str) -> None:
@@ -271,27 +301,42 @@ def add_event(conn, eid: int, kind: str, message: str) -> None:
     would otherwise both build on the same event, and the log would look tampered with."""
     with conn.transaction():
         created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        prev = conn.execute("SELECT hash FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 1",
-                            (eid,)).fetchone()
-        prev_hash = (prev["hash"] if prev and prev["hash"] else "")
-        h = hashlib.sha256((prev_hash + _event_payload(eid, kind, message, created_at)).encode()).hexdigest()
+        eng = conn.execute("SELECT audit_head FROM engagements WHERE id=?", (eid,)).fetchone()
+        last = conn.execute("SELECT hash FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 1", (eid,)).fetchone()
+        prev_hash = (last["hash"] if last and last["hash"] else "")
+        head = eng["audit_head"] if eng else ""
+        if head and not conn.execute("SELECT 1 FROM events WHERE engagement_id=? AND hash=?", (eid, head)).fetchone():
+            prev_hash = head  # the newest events are gone: do not let a new one paper over the gap
+        h = _event_hash(prev_hash, eid, kind, message, created_at)
         conn.execute(
             "INSERT INTO events(engagement_id, kind, message, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
             (eid, kind, message, created_at, prev_hash, h))
+        conn.execute("UPDATE engagements SET audit_head=? WHERE id=?", (h, eid))
 
 
 def verify_timeline(conn, eid: int) -> dict:
-    """Recompute the hash chain. Detects any inserted/edited/deleted event."""
-    prev_hash = ""
-    rows = conn.execute(
-        "SELECT id, kind, message, created_at, prev_hash, hash FROM events "
-        "WHERE engagement_id=? ORDER BY id", (eid,)).fetchall()
+    """Recompute the hash chain from the stored rows. Finds an event that was edited, inserted,
+    removed (also at the end) or moved. broken_at is the event where the chain stops matching;
+    when the end is missing, that is the last one left.
+
+    The chain holds no secret, so it cannot show that someone with write access to the file
+    rebuilt all of it. Only a head hash kept elsewhere (every report prints it) shows that."""
+    rows = conn.execute(  # one statement, so another process cannot add an event halfway; bytes always load
+        "SELECT g.audit_head, v.id, CAST(v.kind AS BLOB) kind, CAST(v.message AS BLOB) message, "
+        "CAST(v.created_at AS BLOB) created_at, CAST(v.prev_hash AS BLOB) prev_hash, CAST(v.hash AS BLOB) hash "
+        "FROM engagements g LEFT JOIN events v ON v.engagement_id = g.id WHERE g.id=? ORDER BY v.id", (eid,)).fetchall()
+    head = rows[0]["audit_head"] if rows else ""
+    rows = [r for r in rows if r["id"] is not None]
+    prev_hash, seen = "", not head
     for r in rows:
-        expect = hashlib.sha256(
-            (prev_hash + _event_payload(eid, r["kind"], r["message"], r["created_at"])).encode()).hexdigest()
-        if (r["prev_hash"] or "") != prev_hash or r["hash"] != expect:
+        kind, message, created_at, prev, h = ((r[c] or b"").decode("utf-8", "replace") for c in
+                                              ("kind", "message", "created_at", "prev_hash", "hash"))
+        if prev != prev_hash or h != _event_hash(prev_hash, eid, kind, message, created_at):
             return {"ok": False, "length": len(rows), "broken_at": r["id"], "head": None}
-        prev_hash = r["hash"]
+        prev_hash = h
+        seen = seen or h == head
+    if not seen:
+        return {"ok": False, "length": len(rows), "broken_at": rows[-1]["id"] if rows else 0, "head": None}
     return {"ok": True, "length": len(rows), "broken_at": None, "head": prev_hash}
 
 
