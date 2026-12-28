@@ -261,8 +261,9 @@ def _eng(r) -> dict:
 def upsert_host(conn, eid: int, address: str, hostnames: list[str]) -> int:
     r = conn.execute(
         """INSERT INTO hosts(engagement_id, address, hostnames) VALUES (?, ?, ?)
-           ON CONFLICT(engagement_id, address)
-           DO UPDATE SET hostnames = excluded.hostnames
+           ON CONFLICT(engagement_id, address)  -- a scanner that does not know the names must not erase them
+           DO UPDATE SET hostnames = (SELECT json_group_array(value) FROM (
+             SELECT value FROM json_each(hosts.hostnames) UNION SELECT value FROM json_each(excluded.hostnames)))
            RETURNING id""",
         (eid, address, json.dumps(hostnames)),
     ).fetchone()
@@ -273,9 +274,10 @@ def upsert_service(conn, host_id: int, s: dict) -> None:
     conn.execute(
         """INSERT INTO services(host_id, port, proto, service, product, version)
            VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(host_id, port, proto)
-           DO UPDATE SET service=excluded.service, product=excluded.product,
-                         version=excluded.version""",
+           ON CONFLICT(host_id, port, proto)  -- a port sweep has no product or version: keep the known ones
+           DO UPDATE SET service=excluded.service, product=excluded.product, version=excluded.version
+           WHERE excluded.product IS NOT NULL OR excluded.version IS NOT NULL
+              OR (excluded.service IS NOT NULL AND excluded.service IS NOT services.service)""",
         (host_id, s["port"], s["proto"], s.get("service"), s.get("product"), s.get("version")),
     )
 
@@ -291,14 +293,22 @@ def add_finding(conn, eid: int, tool: str, f: dict) -> None:
 
 def add_credential(conn, eid: int, c: dict, tool: str) -> None:
     """Store a VALIDATED credential. Never pass or store the password here."""
-    conn.execute(
-        """INSERT INTO credentials(engagement_id, username, domain, host, protocol, admin, tool)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(engagement_id, username, domain, host, protocol)
-           DO UPDATE SET admin = excluded.admin, tool = excluded.tool""",
-        (eid, c["user"], c.get("domain"), c.get("host"), c.get("protocol"),
-         1 if c.get("admin") else 0, tool),
-    )
+    key = (eid, c["user"], c.get("domain"), c.get("host"), c.get("protocol"))
+    admin = 1 if c.get("admin") else 0
+    if not conn.execute(  # UNIQUE never matches a missing domain, so look for the row first
+            "UPDATE credentials SET admin=?, tool=? WHERE engagement_id=? AND username=? AND domain IS ? "
+            "AND host IS ? AND protocol IS ?", (admin, tool, *key)).rowcount:
+        conn.execute(
+            """INSERT INTO credentials(engagement_id, username, domain, host, protocol, admin, tool)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(engagement_id, username, domain, host, protocol)
+               DO UPDATE SET admin = excluded.admin, tool = excluded.tool""", (*key, admin, tool))
+    # the graph may already be loaded; its names are upper case, so this is an index lookup ("A" follows "@")
+    cred = {"username": c["user"], "domain": c.get("domain"), "protocol": c.get("protocol")}
+    user = _account(cred)[0]
+    _mark_owned(conn, eid, cred, conn.execute(
+        "SELECT id, name FROM graph_nodes WHERE engagement_id=? AND ntype='User' AND name >= ? AND name < ?",
+        (eid, user + "@", user + "A")).fetchall())
 
 
 def _event_hash(prev_hash: str, eid: int, kind: str, message: str, created_at: str) -> str:
@@ -374,19 +384,52 @@ def add_graph_edge(conn, eid: int, src: str, dst: str, etype: str) -> None:
     )
 
 
+# Accounts every Windows machine has locally. Without a domain they prove nothing about the domain's own.
+_LOCAL_ACCOUNTS = {"ADMINISTRATOR", "GUEST", "DEFAULTACCOUNT", "WDAGUTILITYACCOUNT"}
+
+
+def _account(cred) -> tuple[str, str]:
+    """(USER, DOMAIN) of a credential; kerbrute writes user@domain."""
+    user, _, upn = (cred["username"] or "").upper().partition("@")
+    return user, (cred["domain"] or upn).upper()
+
+
+def _mark_owned(conn, eid: int, cred, nodes) -> None:
+    """Mark the graph users this credential opens. nodes: the User nodes with that account name.
+
+    The name alone is not enough: ADMINISTRATOR@A.TEST is not ADMINISTRATOR@B.TEST, and neither
+    is a local administrator. A short or missing domain that fits no node is accepted only when
+    it cannot be a machine's own account. A captured NetNTLM exchange opens nothing by itself."""
+    if cred["protocol"] == "netntlm":
+        return
+    user, dom = _account(cred)
+
+    def fits(n):
+        d = n["name"].upper().partition("@")[2]
+        return dom in (d, d.split(".")[0])
+
+    owned = [n for n in nodes if fits(n)]
+    if not owned and "." not in dom and user not in _LOCAL_ACCOUNTS and not (dom and conn.execute(
+            "SELECT 1 FROM graph_nodes WHERE engagement_id=? AND ntype='Computer' AND name >= ? AND name < ?",
+            (eid, dom + ".", dom + "/")).fetchone()):
+        owned = nodes
+    conn.executemany("UPDATE graph_nodes SET owned=1 WHERE id=?", [(n["id"],) for n in owned])
+
+
 def link_owned_from_creds(conn, eid: int) -> None:
     """Mark graph User nodes as owned when a validated credential matches them.
 
     This is the cross-phase link: creds proven in Foothold become attack-path
     start points in the AD graph.
     """
-    for r in conn.execute("SELECT DISTINCT username, domain FROM credentials WHERE engagement_id=?", (eid,)):
-        user = (r["username"] or "").upper()
-        full = f"{user}@{(r['domain'] or '').upper()}"
-        conn.execute(
-            "UPDATE graph_nodes SET owned=1 WHERE engagement_id=? AND ntype='User' "
-            "AND (upper(name)=? OR upper(name) LIKE ?)",
-            (eid, full, user + "@%"))
+    with conn.transaction():
+        conn.execute("UPDATE graph_nodes SET owned=0 WHERE engagement_id=? AND owned=1", (eid,))
+        users: dict[str, list] = {}
+        for n in conn.execute("SELECT id, name FROM graph_nodes WHERE engagement_id=? AND ntype='User'", (eid,)):
+            users.setdefault(n["name"].upper().partition("@")[0], []).append(n)
+        for c in conn.execute("SELECT DISTINCT username, domain, protocol FROM credentials WHERE engagement_id=?",
+                              (eid,)).fetchall():
+            _mark_owned(conn, eid, c, users.get(_account(c)[0], []))
 
 
 def get_graph_counts(conn, eid: int) -> dict:
@@ -516,12 +559,15 @@ def get_services(conn, eid: int) -> list[dict]:
 
 
 def add_vulnerability(conn, eid: int, v: dict) -> None:
-    conn.execute(
-        """INSERT INTO vulnerabilities(engagement_id, cve, cvss, title, host, service)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(engagement_id, cve, host)
-           DO UPDATE SET cvss=excluded.cvss, title=excluded.title, service=excluded.service""",
-        (eid, v["cve"], v.get("cvss"), v.get("title"), v.get("host"), v.get("service")))
+    """Store a CVE match. A second source without a score or title keeps the first one's."""
+    new = (v.get("cvss"), v.get("title"), v.get("service"))
+    if not conn.execute(  # UNIQUE never matches a missing host, so look for the row first
+            "UPDATE vulnerabilities SET cvss=COALESCE(?, cvss), title=COALESCE(?, title), service=COALESCE(?, service) "
+            "WHERE engagement_id=? AND cve=? AND host IS ?", (*new, eid, v["cve"], v.get("host"))).rowcount:
+        conn.execute(
+            """INSERT INTO vulnerabilities(cvss, title, service, engagement_id, cve, host)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(engagement_id, cve, host) DO NOTHING""", (*new, eid, v["cve"], v.get("host")))
 
 
 def add_loot(conn, eid: int, name: str, host: str | None, kind: str | None,

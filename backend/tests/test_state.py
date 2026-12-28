@@ -172,6 +172,108 @@ def check_file_mode():
             os.umask(old)
 
 
+def _cred(user, domain, protocol="smb", host="10.0.0.9", admin=False):
+    return {"user": user, "domain": domain, "host": host, "protocol": protocol, "admin": admin}
+
+
+def check_owned():
+    """A credential marks the account it opens, and no other one."""
+    users = ("ALICE@ACME.TEST", "SVC_SQL@ACME.TEST", "SVCXSQL@ACME.TEST", "ADMINISTRATOR@ACME.TEST",
+             "ADMINISTRATOR@PARTNER.TEST", "BOB@ACME.TEST")
+    for user, domain, protocol, want in (
+            ("alice", "acme.test", "smb", ["ALICE@ACME.TEST"]),
+            ("alice", "ACME", "smb", ["ALICE@ACME.TEST"]),              # NetBIOS name
+            ("alice", "OLDNAME", "smb", ["ALICE@ACME.TEST"]),           # NetBIOS name unlike the DNS one
+            ("alice", None, "ntlm", ["ALICE@ACME.TEST"]),
+            ("alice@acme.test", None, "kerberos", ["ALICE@ACME.TEST"]),
+            ("alice", "partner.test", "smb", []),
+            ("svc_sql", "ACME", "smb", ["SVC_SQL@ACME.TEST"]),          # "_" and "%" are not wildcards
+            ("%", "ACME", "smb", []),
+            ("administrator", "PARTNER.TEST", "smb", ["ADMINISTRATOR@PARTNER.TEST"]),
+            ("Administrator", None, "ntlm", []),                        # the local one, from a SAM dump
+            ("administrator", "WEB01", "smb", []),
+            ("bob", "WEB01", "smb", []),                                # a local account on a known computer
+            ("bob", "ACME", "netntlm", [])):                            # captured, not validated
+        for graph_first in (True, False):
+            conn, eid = _new()
+
+            def load():
+                for n in users:
+                    db.upsert_graph_node(conn, eid, {"ntype": "User", "name": n})
+                db.upsert_graph_node(conn, eid, {"ntype": "Computer", "name": "WEB01.ACME.TEST"})
+                db.link_owned_from_creds(conn, eid)
+
+            if graph_first:
+                load()
+            db.add_credential(conn, eid, _cred(user, domain, protocol), "t")
+            if not graph_first:
+                load()
+            got = db.get_graph_names(conn, eid, "owned")
+            assert got == want, (user, domain, protocol, "graph first" if graph_first else "cred first", got)
+
+
+def check_merge():
+    """Importing twice does not double a row, and a poorer source does not erase a better one."""
+    conn, eid = _new()
+    for _ in range(3):
+        db.add_credential(conn, eid, _cred("bob", None, "ntlm", ""), "secretsdump")
+        db.add_vulnerability(conn, eid, {"cve": "CVE-1", "cvss": 9.8, "title": "t", "host": None})
+    db.add_credential(conn, eid, _cred("bob", None, "ntlm", "", admin=True), "secretsdump")
+    db.add_vulnerability(conn, eid, {"cve": "CVE-1", "host": None})
+    ws = db.get_workspace(conn, eid)
+    assert [c["admin"] for c in ws["credentials"]] == [1], ws["credentials"]
+    assert [(v["cvss"], v["title"]) for v in ws["vulnerabilities"]] == [(9.8, "t")], ws["vulnerabilities"]
+
+    def scan(names, **svc):
+        hid = db.upsert_host(conn, eid, "10.0.0.5", names)
+        db.upsert_service(conn, hid, {"port": 22, "proto": "tcp", **svc})
+        h = db.get_workspace(conn, eid)["hosts"][0]
+        s = h["services"][0]
+        return h["hostnames"], s["service"], s["product"], s["version"]
+
+    full = scan(["web01.acme.test"], service="ssh", product="OpenSSH", version="8.9p1")
+    assert scan([]) == full                                             # masscan: just the open port
+    assert scan(["www.acme.test"], service="ssh") == (["web01.acme.test", "www.acme.test"], *full[1:])
+    assert scan([], service="ssh", product="OpenSSH", version="9.9p1")[3] == "9.9p1"
+    assert scan([], service="http")[1:] == ("http", None, None)         # another service now: old version gone
+
+
+def check_isolation():
+    """Two engagements with the same hosts, accounts and graph never see or change each other."""
+    conn, a = _new()
+    b = db.create_engagement(conn, "other", ["10.0.0.0/8"])
+
+    def fill(eid, mark):
+        hid = db.upsert_host(conn, eid, "10.0.0.5", [mark])
+        db.upsert_service(conn, hid, {"port": 22, "proto": "tcp", "product": mark})
+        db.add_finding(conn, eid, "nuclei", {"name": mark, "severity": "high", "host": "10.0.0.5"})
+        db.add_vulnerability(conn, eid, {"cve": "CVE-1", "title": mark, "host": "10.0.0.5"})
+        db.upsert_endpoint(conn, eid, {"method": "GET", "path": "/", "params": [mark]})
+        db.add_loot(conn, eid, mark, None, None, None, None)
+        db.add_event(conn, eid, "INFO", mark)
+        for n in ("ALICE@ACME.TEST", "BOB@ACME.TEST"):
+            db.upsert_graph_node(conn, eid, {"ntype": "User", "name": n})
+        db.add_graph_edge(conn, eid, "ALICE@ACME.TEST", "BOB@ACME.TEST", mark)
+        return db.add_persistence(conn, eid, None, mark, None, None)
+
+    def everything(eid):
+        return json.dumps([db.get_workspace(conn, eid), db.get_timeline(conn, eid), db.verify_timeline(conn, eid),
+                           db.get_graph(conn, eid), db.get_graph_edges(conn, eid), db.get_graph_counts(conn, eid),
+                           db.get_persistence(conn, eid), db.get_services(conn, eid), db.get_engagement(conn, eid),
+                           db.get_graph_names(conn, eid, "owned")])
+
+    pa = fill(a, "ONLY-A")
+    before = everything(a)
+    pb = fill(b, "ONLY-B")
+    db.add_credential(conn, b, _cred("alice", "acme.test"), "netexec")
+    db.link_owned_from_creds(conn, b)
+    assert db.mark_persistence_removed(conn, b, pa) is False and db.mark_persistence_removed(conn, b, pb) is True
+    assert everything(a) == before and "ONLY-B" not in before
+    assert "ONLY-A" not in everything(b) and db.get_graph_names(conn, b, "owned") == ["ALICE@ACME.TEST"]
+    conn.execute("DELETE FROM events WHERE engagement_id=?", (b,))
+    assert db.verify_timeline(conn, a)["ok"] and not db.verify_timeline(conn, b)["ok"]
+
+
 if __name__ == "__main__":
     check_chain_race()
     check_transaction()
@@ -179,4 +281,7 @@ if __name__ == "__main__":
     check_tampering()
     check_old_files()
     check_file_mode()
+    check_owned()
+    check_merge()
+    check_isolation()
     print("test_state: all passed")
