@@ -15,6 +15,22 @@ import sqlite3
 import threading
 
 
+class _Result:
+    """The rows of one statement, read completely. See _Conn.execute."""
+    def __init__(self, cur):
+        self._rows = iter(cur.fetchall())
+        self.lastrowid, self.rowcount = cur.lastrowid, cur.rowcount
+
+    def __iter__(self):
+        return self._rows
+
+    def fetchone(self):
+        return next(self._rows, None)
+
+    def fetchall(self) -> list:
+        return list(self._rows)
+
+
 class _Conn(sqlite3.Connection):
     """One shared connection is used across FastAPI's threadpool (a page refresh
     fires ~8 parallel requests). A raw sqlite3 connection is not safe for
@@ -48,8 +64,10 @@ class _Conn(sqlite3.Connection):
                 self._depth -= 1
 
     def execute(self, *a, **k):
+        """Reads the rows under the lock too. The same SQL text shares one prepared statement, so rows
+        read after it were taken from another thread's query: one engagement got the scope of another."""
         with self._lock:
-            return super().execute(*a, **k)
+            return _Result(super().execute(*a, **k))
 
     def executemany(self, *a, **k):
         with self._lock:
