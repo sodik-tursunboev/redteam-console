@@ -4,10 +4,15 @@ from __future__ import annotations
 import csv
 import datetime
 import io
+import ipaddress
 import os
+import re
+import signal
+import threading
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -30,9 +35,68 @@ DB_PATH = os.environ.get("RTC_DB", os.path.join(os.path.dirname(__file__), "redt
 WEBDIR = os.path.join(os.path.dirname(__file__), "..", "web")
 WEB = os.path.join(WEBDIR, "index.html")
 
-app = FastAPI(title="Red-Team Console")
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """Ctrl+C, a stop signal or a closed terminal must end a running tool too. Tools run in their own
+    process group (runner._run) and do not get these signals, so stop them first."""
+    before = {}
+
+    def stop(sig, frame):
+        runner.stop_all()
+        if callable(before[sig]):
+            before[sig](sig, frame)
+        else:  # the default action, which ends the process
+            signal.signal(sig, before[sig])
+            signal.raise_signal(sig)
+
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
+            sig = getattr(signal, name, None)
+            if sig is not None and signal.getsignal(sig) not in (None, signal.SIG_IGN):
+                before[sig] = signal.getsignal(sig)
+                signal.signal(sig, stop)
+    yield
+    runner.stop_all()
+
+
+app = FastAPI(title="Red-Team Console", lifespan=_lifespan)
 conn = db.connect(DB_PATH)
 app.mount("/web", StaticFiles(directory=WEBDIR), name="web")   # serves vendored cytoscape.min.js
+
+_LOCAL_HOST = re.compile(r"(localhost|127(\.[0-9]{1,3}){3}|\[::1\])(:[0-9]{1,5})?")
+
+
+def _is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address.removeprefix("::ffff:")).is_loopback
+    except ValueError:
+        return False
+
+
+@app.middleware("http")
+async def _only_this_console(request: Request, call_next):
+    """There is no login, so answer only this computer, and in a browser only the console's own pages.
+
+    - The caller must be on loopback, even if the server was started with --host 0.0.0.0.
+    - Host must be a loopback name: any website can point its own name at 127.0.0.1 (DNS rebinding).
+    - A browser names the page that sent a POST in Origin, and that must be the console itself. Another
+      port on localhost, such as the vulnerable lab, is another origin. curl sends no Origin.
+    """
+    host = request.headers.get("host", "").lower()
+    origin = request.headers.get("origin")
+    if not _is_loopback(request.client.host if request.client else ""):
+        why = "the console has no login, so it only answers this computer; use an SSH tunnel to reach it from another"
+    elif not _LOCAL_HOST.fullmatch(host):
+        why = "open the console as http://127.0.0.1 or http://localhost"
+    elif origin is not None and origin.lower() != f"{request.url.scheme}://{host}":
+        why = "the request came from another website"
+    else:
+        response = await call_next(request)
+        response.headers["X-Frame-Options"] = "DENY"  # no other site may frame it and steer the clicks
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+    return JSONResponse({"detail": f"refused: {why}"}, 403)
 
 
 class NewEngagement(BaseModel):
@@ -173,6 +237,7 @@ def ingest_ad(eid: int, body: IngestReq):
     if body.source == "sample":
         with open(os.path.join(SAMPLES, _SAMPLE_FILE[body.kind]), encoding="utf-8") as f:
             text = f.read()
+        db.add_event(conn, eid, "INFO", f"{body.kind} import uses the bundled demo data (sample)")
     elif body.content:
         text = body.content
     else:
@@ -324,6 +389,13 @@ def export_json(eid: int):
     }
 
 
+def _cell(value) -> str:
+    """A CSV cell that a spreadsheet shows as text. Targets choose page titles and banners, and a
+    cell that starts like a formula would run on the reader's computer."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else text
+
+
 @app.get("/api/engagements/{eid}/findings.csv")
 def export_csv(eid: int):
     if not db.get_engagement(conn, eid):
@@ -332,7 +404,7 @@ def export_csv(eid: int):
     w = csv.writer(buf)
     w.writerow(["severity", "finding", "tool", "host", "detail"])
     for f in db.get_workspace(conn, eid)["findings"]:
-        w.writerow([f.get("severity"), f.get("name"), f.get("tool"), f.get("host"), f.get("detail")])
+        w.writerow([_cell(f.get(k)) for k in ("severity", "name", "tool", "host", "detail")])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": "attachment; filename=findings.csv"})
 
@@ -350,6 +422,8 @@ def engagement_report(eid: int):
     techniques = attack_map.observed(ws, edges, persist)
     moves = intel.analyze({**ws, "persistence": persist}, edges, paths,
                           db.get_graph(conn, eid)["nodes"], e["scope"])
-    return report.render_html(e, ws, db.get_timeline(conn, eid), now,
+    page = report.render_html(e, ws, db.get_timeline(conn, eid), now,
                               paths, persist, techniques,
                               db.verify_timeline(conn, eid), moves)
+    # The report is made of text that targets sent and needs no script or outside file, so allow none
+    return HTMLResponse(page, headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})

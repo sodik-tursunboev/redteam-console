@@ -1,9 +1,9 @@
 """Tool runner: the ONLY path from the app to a target.
 
 Every run is scope-checked first (fails closed): the target is parsed strictly, and
-the tool only ever gets what was checked, never the raw input. It then either shells out to the
-real tool or — when the binary is missing or sample mode is asked for — replays
-a saved sample so the console still demos offline. Output is parsed and written
+the tool only ever gets what was checked, never the raw input. It then either starts the
+real tool or — in sample mode — replays a saved sample so the console still demos
+offline. A live run never falls back to the sample. Output is parsed and written
 to the workspace, and every run (allowed or blocked) lands on the timeline.
 
 A tool reads its output either from stdout (nmap, nuclei) or from a temp file it
@@ -12,11 +12,15 @@ ignores what it doesn't need.
 """
 from __future__ import annotations
 
+import io
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 
 import db
@@ -30,8 +34,10 @@ def _nmap_argv(c):
     return ["nmap", "-oX", "-", "-Pn", "-T4", c.target]
 
 
+# A target can answer with a redirect to a host that nobody checked. Most tools here only report it;
+# nuclei, whatweb, sqlmap and arjun follow it unless told otherwise, so they are told otherwise.
 def _nuclei_argv(c):
-    return ["nuclei", "-jsonl", "-silent", "-u", c.target]
+    return ["nuclei", "-jsonl", "-silent", "-dr", "-u", c.target]
 
 
 def _ffuf_argv(c):
@@ -49,7 +55,7 @@ def _httpx_argv(c):
 
 
 def _whatweb_argv(c):
-    return ["whatweb", "--log-json=-", c.target]
+    return ["whatweb", "--log-json=-", "--follow-redirect=same-site", c.target]
 
 
 def _subfinder_argv(c):
@@ -115,19 +121,21 @@ TOOLS = {
     "wpscan":  {"bin": "wpscan", "argv": lambda c: ["wpscan", "--url", c.target, "--format", "json"],
                 "read": "stdout", "phase": "web", "parse": parsers.parse_wpscan,
                 "sample": "wpscan_sample.json", "kind": "findings"},
-    "sqlmap":  {"bin": "sqlmap", "argv": lambda c: ["sqlmap", "-u", c.target, "--batch"],
+    "sqlmap":  {"bin": "sqlmap", "argv": lambda c: ["sqlmap", "-u", c.target, "--batch", "--ignore-redirects"],
                 "read": "stdout", "phase": "web", "risk": "WRITE", "parse": parsers.parse_sqlmap,
                 "sample": "sqlmap_sample.txt", "kind": "findings"},
     "dalfox":  {"bin": "dalfox", "argv": lambda c: ["dalfox", "url", c.target, "--format", "jsonl"],
                 "read": "stdout", "phase": "web", "risk": "WRITE", "parse": parsers.parse_dalfox,
                 "sample": "dalfox_sample.jsonl", "kind": "findings"},
-    "arjun":   {"bin": "arjun", "argv": lambda c: ["arjun", "-u", c.target, "-oJ", "/dev/stdout"],
+    "arjun":   {"bin": "arjun", "argv": lambda c: ["arjun", "-u", c.target, "--disable-redirects", "-oJ", "/dev/stdout"],
                 "read": "stdout", "phase": "web", "parse": parsers.parse_arjun,
                 "sample": "arjun_sample.json", "kind": "endpoints"},
     "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold",
                 "parse": parsers.parse_netexec,      "sample": "netexec_sample.txt", "kind": "creds"},
-    # Wave F: credential / AD-depth. kerbrute spray is WRITE (lockout risk).
-    "kerbrute": {"bin": "kerbrute", "argv": lambda c: ["kerbrute", "passwordspray", "-d", c.target, "users.txt", "Spring2026!"],
+    # Wave F: credential / AD-depth. kerbrute spray is WRITE (lockout risk). Without --dc it would
+    # ask DNS for a domain controller and spray that one, unchecked.
+    "kerbrute": {"bin": "kerbrute", "argv": lambda c: ["kerbrute", "passwordspray", "--dc", c.target, "-d", c.target,
+                                                       "users.txt", "Spring2026!"],
                  "read": "stdout", "phase": "foothold", "risk": "WRITE", "parse": parsers.parse_kerbrute,
                  "sample": "kerbrute_sample.txt", "kind": "creds"},
     "getuserspns": {"bin": "GetUserSPNs.py", "argv": lambda c: ["GetUserSPNs.py", "-request", "-dc-host", c.target],
@@ -139,29 +147,97 @@ TOOLS = {
 }
 
 
-def _netexec_live(target: str, creds: str, protocol: str | None, timeout: int) -> str:
+MAX_OUTPUT = 64 * 1024 * 1024  # bytes read back from one tool; the target decides how much it prints
+_running: set[subprocess.Popen] = set()
+_closing = threading.Event()
+
+
+class _NoResult(Exception):
+    """Why the output of a tool cannot be used, in words for the timeline."""
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a tool and everything it started: testssl.sh runs openssl, gowitness runs a browser."""
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:  # nothing left in the group
+            pass
+    elif proc.poll() is None:
+        subprocess.run([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe"),
+                        "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        proc.kill()
+
+
+def stop_all() -> None:
+    """Stop every running tool and start no new one. For when the console itself is stopped."""
+    _closing.set()
+    for proc in list(_running):
+        _kill_tree(proc)
+
+
+def _text(f) -> str:
+    data = f.read(MAX_OUTPUT + 1)
+    if len(data) > MAX_OUTPUT:
+        raise _NoResult(f"more than {MAX_OUTPUT // 1024 // 1024} MB of output")
+    # "replace": a target must not be able to hide a result by sending one byte that is not UTF-8
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
+
+
+def _run(argv: list[str], timeout: int) -> tuple[str, int]:
+    """Run one tool, without a shell, and return what it printed and its exit code. It gets no
+    input: nuclei and httpx would read more targets from it. Whatever it started ends with it."""
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                start_new_session=True)  # its own process group, for _kill_tree
+        _running.add(proc)
+        try:
+            end = time.monotonic() + timeout
+            while proc.poll() is None and not _closing.is_set():
+                if time.monotonic() >= end:
+                    raise subprocess.TimeoutExpired(argv[0], timeout)
+                if os.fstat(out.fileno()).st_size > MAX_OUTPUT:
+                    break
+                try:
+                    proc.wait(0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            _kill_tree(proc)
+            proc.wait()
+            _running.discard(proc)
+        if _closing.is_set():
+            raise _NoResult("stopped, because the console was closed")
+        out.seek(0)
+        printed = _text(out)
+        if proc.returncode < 0:  # POSIX: out of memory, or someone stopped it. The output is cut off
+            raise _NoResult(f"killed by signal {-proc.returncode}")
+        return printed, proc.returncode
+
+
+_NXC_PROTOCOLS = ("smb", "winrm", "ssh", "ldap", "mssql")
+
+
+def _netexec_live(target: str, creds: str, protocol: str, timeout: int) -> tuple[str, int]:
     """Live NetExec run. Passwords are written to a temp file used only for the
     test, then deleted — they are never stored, parsed, or logged.
     # ponytail: untested in this env (no nxc on Windows); the parser is the
     #           verified part. The live argv is a standard NetExec invocation.
     """
-    pairs = [c for c in (creds or "").splitlines() if ":" in c]
-    users = "\n".join(p.split(":", 1)[0].strip() for p in pairs)
-    passwords = "\n".join(p.split(":", 1)[1] for p in pairs)
-    uf = pf = None
+    pairs = [c.split(":", 1) for c in creds.splitlines() if ":" in c]
+    files = []
     try:
-        uf, pf = tempfile.mkstemp(suffix=".u")[1], tempfile.mkstemp(suffix=".p")[1]
-        with open(uf, "w", encoding="utf-8") as f:
-            f.write(users)
-        with open(pf, "w", encoding="utf-8") as f:
-            f.write(passwords)
-        argv = ["nxc", protocol or "smb", target, "-u", uf, "-p", pf, "--continue-on-success"]
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-        return proc.stdout
+        for column in ([user.strip() for user, _ in pairs], [password for _, password in pairs]):
+            fd, path = tempfile.mkstemp()  # only this account can read it
+            files.append(path)
+            with open(fd, "w", encoding="utf-8") as f:  # closes fd: Windows cannot delete an open file
+                f.writelines(line + "\n" for line in column)
+        # --no-bruteforce: line 1 with line 1, not every password on every account, which locks accounts
+        argv = ["nxc", protocol, target, "-u", files[0], "-p", files[1], "--no-bruteforce", "--continue-on-success"]
+        return _run(argv, timeout)
     finally:
-        for p in (uf, pf):
-            if p and os.path.exists(p):
-                os.unlink(p)
+        for path in files:
+            os.unlink(path)
 
 
 # What each tool is given of the checked target. Everything else gets the bare host (or range).
@@ -213,26 +289,70 @@ class NeedsApproval(Exception):
     """A live write/active test was requested without approval."""
 
 
-def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> tuple[str, str]:
-    """Return (raw_output, source). Live binary if present, else the saved sample."""
-    if shutil.which(spec["bin"]) is None:
-        with open(os.path.join(SAMPLES, spec["sample"]), encoding="utf-8") as f:
-            return f.read(), "sample"
+def _wordlist(path: str) -> str:
+    """The wordlist as one absolute file path. ffuf also reads "file:KEYWORD" and "file,file": with
+    the target's host as the keyword, lines of the file would replace the host that was checked."""
+    full = os.path.abspath(path)
+    if not os.path.isfile(full) or any(c in os.path.splitdrive(full)[1] for c in ":,"):
+        raise ValueError("the wordlist must be one existing file, with no ':' or ',' in its path")
+    return full
 
+
+def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> tuple[str, int]:
+    """Run the tool and return (raw_output, exit code)."""
     out_path = None
     try:
         if spec["read"] == "file":
             fd, out_path = tempfile.mkstemp(suffix=".json")
             os.close(fd)
         ctx = SimpleNamespace(target=target, out=out_path, wordlist=wordlist)
-        proc = subprocess.run(spec["argv"](ctx), capture_output=True, text=True, timeout=timeout)
+        printed, code = _run(spec["argv"](ctx), timeout)
         if spec["read"] == "stdout":
-            return proc.stdout, "live"
-        with open(out_path, encoding="utf-8") as f:
-            return f.read(), "live"
+            return printed, code
+        with open(out_path, "rb") as f:
+            return _text(f), code
     finally:
         if out_path and os.path.exists(out_path):
             os.unlink(out_path)
+
+
+def _store(conn, eid: int, tool: str, kind: str, parsed: list[dict]) -> str:
+    """Write the parsed results to the workspace and return the summary for the timeline."""
+    if kind == "hosts":
+        for h in parsed:
+            hid = db.upsert_host(conn, eid, h["address"], h["hostnames"])
+            for s in h["services"]:
+                db.upsert_service(conn, hid, s)
+        count = sum(len(h["services"]) for h in parsed)
+        summary = f"{len(parsed)} hosts, {count} open services"
+    elif kind == "creds":
+        valid = [c for c in parsed if c.get("valid")]
+        admins = sum(1 for c in valid if c.get("admin"))
+        for c in valid:
+            db.add_credential(conn, eid, c, tool)
+            label = ((c.get("domain") + "\\") if c.get("domain") else "") + c["user"]
+            db.add_finding(conn, eid, tool, {
+                "name": f"valid credential: {label}",
+                "severity": "high" if c.get("admin") else "medium",
+                "host": c.get("host"),
+                "matched_at": f"{c.get('protocol')}" + (" · admin access" if c.get("admin") else ""),
+                "template": None,
+            })
+        summary = f"{len(valid)} valid credentials ({admins} admin)"  # no passwords in the summary
+    elif kind == "loot":
+        for it in parsed:
+            db.add_loot(conn, eid, it["name"], it.get("host"), it.get("kind"), None, it.get("notes"))
+        summary = f"{len(parsed)} loot items"
+    elif kind == "endpoints":
+        for ep in parsed:
+            db.upsert_endpoint(conn, eid, ep)
+        summary = f"{len(parsed)} endpoints"
+    else:
+        for f in parsed:
+            db.add_finding(conn, eid, tool, f)
+        summary = f"{len(parsed)} findings"
+    conn.commit()
+    return summary
 
 
 def run_tool(conn, eng: dict, tool: str, target: str,
@@ -269,68 +389,49 @@ def run_tool(conn, eng: dict, tool: str, target: str,
         db.add_event(conn, eng["id"], "INFO", f"{tool} live run blocked — approval required")
         raise NeedsApproval(f"{tool} is a write/active test; a live run needs approval (sample mode is allowed)")
 
-    want_live = not use_sample and shutil.which(spec["bin"]) is not None
+    want_live = not use_sample
+    if want_live and shutil.which(spec["bin"]) is None:
+        raise ValueError(f"{spec['bin']} is not installed here, so {tool} cannot run live. "
+                         "Tick sample mode to replay its saved demo output instead")
     if want_live and not spec.get("passive") and not spec.get("dns_only"):
         why = _excluded_address(parsed_target.host, eng["scope"])
         if why:
             refuse(why)
-    if want_live and spec.get("needs_wordlist") and not wordlist:
-        raise ValueError(f"{tool} needs a wordlist to run live (or tick sample mode)")
-    if want_live and spec.get("needs_creds") and not creds:
-        raise ValueError(f"{tool} needs credentials to test (user:pass per line), or tick sample mode")
+    if want_live and os.path.isfile(target):  # nikto, nxc and dnsx would read their targets from it
+        refuse("a file in the console's working folder has the same name as the target, "
+               "and some tools would take their targets from that file. Move or rename it")
+    if want_live and spec.get("needs_wordlist"):
+        if not wordlist:
+            raise ValueError(f"{tool} needs a wordlist to run live (or tick sample mode)")
+        wordlist = _wordlist(wordlist)
+    if want_live and spec.get("needs_creds"):
+        if ":" not in (creds or ""):
+            raise ValueError(f"{tool} needs credentials to test (user:pass per line), or tick sample mode")
+        protocol = protocol or "smb"
+        if protocol not in _NXC_PROTOCOLS:
+            raise ValueError(f"the protocol must be one of {', '.join(_NXC_PROTOCOLS)}")
 
     # --- get raw output: live binary, or sample ------------------------
-    source = "live" if want_live else "sample"
+    source, code = "live" if want_live else "sample", 0
+    if want_live:  # before the target is touched, in case the console does not live to see the end
+        db.add_event(conn, eng["id"], "RUN", f"{tool} (live) on {target} started")
     try:
         if not want_live:
             with open(os.path.join(SAMPLES, spec["sample"]), encoding="utf-8") as f:
                 raw = f.read()
         elif tool == "netexec":
-            raw = _netexec_live(target, creds, protocol, timeout)
+            raw, code = _netexec_live(target, creds, protocol, timeout)
         else:
-            raw, source = _raw_output(spec, target, wordlist, timeout)
+            raw, code = _raw_output(spec, target, wordlist, timeout)
         parsed = spec["parse"](raw)
+        if code and not parsed:  # not on its own: ssh-audit, testssl and wpscan use it for "found something"
+            raise _NoResult(f"exit code {code} and no result")
+        summary = _store(conn, eng["id"], tool, spec["kind"], parsed)
     except Exception as exc:  # the target may have been touched, so the timeline must say so
         why = (f"timed out after {timeout} s" if isinstance(exc, subprocess.TimeoutExpired)
-               else f"no readable result ({type(exc).__name__})")
+               else str(exc) if isinstance(exc, _NoResult) else f"no readable result ({type(exc).__name__})")
         db.add_event(conn, eng["id"], "RUN", f"{tool} ({source}) on {target} -> failed: {why}")
         raise ToolFailed(f"{tool} failed: {why}") from exc
-
-    # --- store ----------------------------------------------------------
-    if spec["kind"] == "hosts":
-        for h in parsed:
-            hid = db.upsert_host(conn, eng["id"], h["address"], h["hostnames"])
-            for s in h["services"]:
-                db.upsert_service(conn, hid, s)
-        count = sum(len(h["services"]) for h in parsed)
-        summary = f"{len(parsed)} hosts, {count} open services"
-    elif spec["kind"] == "creds":
-        valid = [c for c in parsed if c.get("valid")]
-        admins = sum(1 for c in valid if c.get("admin"))
-        for c in valid:
-            db.add_credential(conn, eng["id"], c, tool)
-            label = ((c.get("domain") + "\\") if c.get("domain") else "") + c["user"]
-            db.add_finding(conn, eng["id"], tool, {
-                "name": f"valid credential: {label}",
-                "severity": "high" if c.get("admin") else "medium",
-                "host": c.get("host"),
-                "matched_at": f"{c.get('protocol')}" + (" · admin access" if c.get("admin") else ""),
-                "template": None,
-            })
-        summary = f"{len(valid)} valid credentials ({admins} admin)"  # no passwords in the summary
-    elif spec["kind"] == "loot":
-        for it in parsed:
-            db.add_loot(conn, eng["id"], it["name"], it.get("host"), it.get("kind"), None, it.get("notes"))
-        summary = f"{len(parsed)} loot items"
-    elif spec["kind"] == "endpoints":
-        for ep in parsed:
-            db.upsert_endpoint(conn, eng["id"], ep)
-        summary = f"{len(parsed)} endpoints"
-    else:
-        for f in parsed:
-            db.add_finding(conn, eng["id"], tool, f)
-        summary = f"{len(parsed)} findings"
-    conn.commit()
 
     db.add_event(conn, eng["id"], "RUN", f"{tool} ({source}) on {target} -> {summary}")
     return {"tool": tool, "source": source, "summary": summary, "count": len(parsed)}
