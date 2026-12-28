@@ -1,7 +1,7 @@
 """Tool runner: the ONLY path from the app to a target.
 
 Every run is scope-checked first (fails closed): the target is parsed strictly, and
-the tool only ever gets what was checked, never the raw input. It then either shells out to the
+the tool only ever gets what was checked, never the raw input. It then either starts the
 real tool or — when the binary is missing or sample mode is asked for — replays
 a saved sample so the console still demos offline. Output is parsed and written
 to the workspace, and every run (allowed or blocked) lands on the timeline.
@@ -12,11 +12,15 @@ ignores what it doesn't need.
 """
 from __future__ import annotations
 
+import io
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 
 import db
@@ -143,6 +147,71 @@ TOOLS = {
 }
 
 
+MAX_OUTPUT = 64 * 1024 * 1024  # bytes read back from one tool; the target decides how much it prints
+_running: set[subprocess.Popen] = set()
+_closing = threading.Event()
+
+
+class _NoResult(Exception):
+    """Why the output of a tool cannot be used, in words for the timeline."""
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a tool and everything it started: testssl.sh runs openssl, gowitness runs a browser."""
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:  # nothing left in the group
+            pass
+    elif proc.poll() is None:
+        subprocess.run([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe"),
+                        "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        proc.kill()
+
+
+def stop_all() -> None:
+    """Stop every running tool and start no new one. For when the console itself is stopped."""
+    _closing.set()
+    for proc in list(_running):
+        _kill_tree(proc)
+
+
+def _text(f) -> str:
+    data = f.read(MAX_OUTPUT + 1)
+    if len(data) > MAX_OUTPUT:
+        raise _NoResult(f"more than {MAX_OUTPUT // 1024 // 1024} MB of output")
+    # "replace": a target must not be able to hide a result by sending one byte that is not UTF-8
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
+
+
+def _run(argv: list[str], timeout: int) -> str:
+    """Run one tool, without a shell, and return what it printed. It gets no input: nuclei and httpx
+    would read more targets from it. Whatever the tool started is stopped when this returns."""
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                start_new_session=True)  # its own process group, for _kill_tree
+        _running.add(proc)
+        try:
+            end = time.monotonic() + timeout
+            while proc.poll() is None and not _closing.is_set():
+                if time.monotonic() >= end:
+                    raise subprocess.TimeoutExpired(argv[0], timeout)
+                if os.fstat(out.fileno()).st_size > MAX_OUTPUT:
+                    break
+                try:
+                    proc.wait(0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            _kill_tree(proc)
+            proc.wait()
+            _running.discard(proc)
+        if _closing.is_set():
+            raise _NoResult("stopped, because the console was closed")
+        out.seek(0)
+        return _text(out)
+
+
 _NXC_PROTOCOLS = ("smb", "winrm", "ssh", "ldap", "mssql")
 
 
@@ -162,8 +231,7 @@ def _netexec_live(target: str, creds: str, protocol: str, timeout: int) -> str:
                 f.writelines(line + "\n" for line in column)
         # --no-bruteforce: line 1 with line 1, not every password on every account, which locks accounts
         argv = ["nxc", protocol, target, "-u", files[0], "-p", files[1], "--no-bruteforce", "--continue-on-success"]
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-        return proc.stdout
+        return _run(argv, timeout)
     finally:
         for path in files:
             os.unlink(path)
@@ -239,11 +307,11 @@ def _raw_output(spec: dict, target: str, wordlist: str | None, timeout: int) -> 
             fd, out_path = tempfile.mkstemp(suffix=".json")
             os.close(fd)
         ctx = SimpleNamespace(target=target, out=out_path, wordlist=wordlist)
-        proc = subprocess.run(spec["argv"](ctx), capture_output=True, text=True, timeout=timeout)
+        printed = _run(spec["argv"](ctx), timeout)
         if spec["read"] == "stdout":
-            return proc.stdout, "live"
-        with open(out_path, encoding="utf-8") as f:
-            return f.read(), "live"
+            return printed, "live"
+        with open(out_path, "rb") as f:
+            return _text(f), "live"
     finally:
         if out_path and os.path.exists(out_path):
             os.unlink(out_path)
@@ -315,7 +383,7 @@ def run_tool(conn, eng: dict, tool: str, target: str,
         parsed = spec["parse"](raw)
     except Exception as exc:  # the target may have been touched, so the timeline must say so
         why = (f"timed out after {timeout} s" if isinstance(exc, subprocess.TimeoutExpired)
-               else f"no readable result ({type(exc).__name__})")
+               else str(exc) if isinstance(exc, _NoResult) else f"no readable result ({type(exc).__name__})")
         db.add_event(conn, eng["id"], "RUN", f"{tool} ({source}) on {target} -> failed: {why}")
         raise ToolFailed(f"{tool} failed: {why}") from exc
 

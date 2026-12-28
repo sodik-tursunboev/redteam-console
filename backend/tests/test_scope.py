@@ -127,12 +127,12 @@ def check_runner():
     """No tool may be started with anything but the checked target."""
     launched, events = [], []
 
-    def fake_run(argv, **_):
+    def fake_run(argv, timeout):
         launched.append(argv)
         if "-o" in argv and argv[0] == "ffuf" or argv[0] in ("masscan", "gowitness"):
             with open(argv[-2] if argv[0] == "ffuf" else argv[-1], "w", encoding="utf-8") as f:
                 f.write("[]")
-        return SimpleNamespace(stdout="")
+        return ""
 
     dns = {"vpn2.acme.test": ["10.0.0.9", "10.0.0.1"], "gone.acme.test": [],
            "vpn6.acme.test": ["::ffff:10.0.0.1"]}
@@ -142,10 +142,10 @@ def check_runner():
         asked.append(host)
         return dns.get(host, ["10.0.0.7"])
 
-    real = runner.shutil, runner.subprocess, runner.db, runner.TOOLS, runner._addresses
+    real = runner.shutil, runner._run, runner.db, runner.TOOLS, runner._addresses
     runner._addresses = fake_dns
     runner.shutil = SimpleNamespace(which=lambda name: name)
-    runner.subprocess = SimpleNamespace(run=fake_run, TimeoutExpired=TimeoutExpired)
+    runner._run = fake_run
     runner.db = SimpleNamespace(add_event=lambda conn, eid, kind, text: events.append((kind, text)))
     runner.TOOLS = {name: {**spec, "parse": lambda raw: []} for name, spec in runner.TOOLS.items()}
     eng = {"id": 1, "scope": ["10.0.0.0/24", "*.acme.test", "!10.0.0.1", "!vpn.acme.test"]}
@@ -190,15 +190,15 @@ def check_runner():
         assert go("nmap", "10.0.0.5") and not asked
         assert go("nmap", "gone.acme.test", eng={"id": 1, "scope": ["*.acme.test", "!vpn.acme.test"]}) and not asked
         # a run that fails has still touched the target, so it is on the timeline
-        def hang(argv, **_):
-            raise TimeoutExpired(argv, 300)
+        def hang(argv, timeout):
+            raise TimeoutExpired(argv, timeout)
 
         def garbage(raw):
             raise SyntaxError("not XML")
 
         for tool, spec in runner.TOOLS.items():
             for broken in ({"run": hang}, {"parse": garbage}):
-                runner.subprocess.run = broken.get("run", fake_run)
+                runner._run = broken.get("run", fake_run)
                 spec["parse"] = broken.get("parse", lambda raw: [])
                 try:
                     go(tool, "10.0.0.5")
@@ -206,13 +206,13 @@ def check_runner():
                     assert events[-1][0] == "RUN" and " on 10.0.0.5 -> failed: " in events[-1][1], (tool, events[-1])
                 else:
                     raise AssertionError(f"{tool} hid a failure")
-        runner.subprocess.run = fake_run
+        runner._run = fake_run
 
         # an old engagement with an exclusion nobody can read says so
         assert go("nmap", "10.0.0.5", eng={"id": 1, "scope": ["10.0.0.0/24", "!10.0.0.*"]}) is None
         assert "cannot be read (!10.0.0.*)" in events[-1][1]
     finally:
-        runner.shutil, runner.subprocess, runner.db, runner.TOOLS, runner._addresses = real
+        runner.shutil, runner._run, runner.db, runner.TOOLS, runner._addresses = real
 
 
 def check_new_engagement():

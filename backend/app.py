@@ -5,6 +5,9 @@ import csv
 import datetime
 import io
 import os
+import signal
+import threading
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -30,7 +33,32 @@ DB_PATH = os.environ.get("RTC_DB", os.path.join(os.path.dirname(__file__), "redt
 WEBDIR = os.path.join(os.path.dirname(__file__), "..", "web")
 WEB = os.path.join(WEBDIR, "index.html")
 
-app = FastAPI(title="Red-Team Console")
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """Ctrl+C, a stop signal or a closed terminal must end a running tool too. Tools run in their own
+    process group (runner._run) and do not get these signals, so stop them first."""
+    before = {}
+
+    def stop(sig, frame):
+        runner.stop_all()
+        if callable(before[sig]):
+            before[sig](sig, frame)
+        else:  # the default action, which ends the process
+            signal.signal(sig, before[sig])
+            signal.raise_signal(sig)
+
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
+            sig = getattr(signal, name, None)
+            if sig is not None and signal.getsignal(sig) not in (None, signal.SIG_IGN):
+                before[sig] = signal.getsignal(sig)
+                signal.signal(sig, stop)
+    yield
+    runner.stop_all()
+
+
+app = FastAPI(title="Red-Team Console", lifespan=_lifespan)
 conn = db.connect(DB_PATH)
 app.mount("/web", StaticFiles(directory=WEBDIR), name="web")   # serves vendored cytoscape.min.js
 

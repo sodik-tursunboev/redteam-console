@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 
@@ -139,6 +140,83 @@ def check_netexec_credentials():
         runner.TOOLS["netexec"] = real
         for f in fds:
             os.close(f)
+
+
+HOLD = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', %r]); " + "import time; time.sleep(60)"
+
+
+def check_timeout_stops_everything():
+    """testssl.sh runs openssl and gowitness runs a browser. "timed out" must mean that they stopped too."""
+    with tempfile.TemporaryDirectory() as d:
+        marker = os.path.join(d, "still-scanning")
+        with Lab(HOLD % f"import time; time.sleep(3); open({marker!r}, 'w')") as lab:
+            began = time.monotonic()
+            assert "timed out after 1 s" in refused(runner.ToolFailed, lab.go, "nmap", timeout=1)
+            assert time.monotonic() - began < 3 and "timed out" in lab.last()[1]
+            time.sleep(4)
+            assert not os.path.exists(marker), "a child of the tool went on after the timeout"
+
+
+def check_closing_the_console_stops_the_tool():
+    """A tool has its own process group, so Ctrl+C in the terminal does not reach it: stop_all does."""
+    result = []
+    with Lab("import time; print('{\"url\": \"http://10.0.0.5\"}', flush=True); time.sleep(60)") as lab:
+        t = threading.Thread(target=lambda: result.append(refused(runner.ToolFailed, lab.go, "httpx")))
+        t.start()
+        try:
+            while not runner._running and t.is_alive():
+                time.sleep(0.05)
+            time.sleep(0.5)
+            runner.stop_all()
+            t.join(5)
+            assert result and "console was closed" in result[0], result
+            assert "failed" in lab.last()[1] and not runner._running
+            refused(runner.ToolFailed, lab.go, "httpx")  # and none is started afterwards
+        finally:
+            runner._closing.clear()
+
+
+def check_no_input_from_the_console():
+    """nuclei and httpx take extra targets from a pipe on stdin, whatever -u says."""
+    seen, real = [], runner.TOOLS["httpx"]
+    runner.TOOLS["httpx"] = {**real, "parse": lambda raw: seen.append(raw) or []}
+    keep = os.dup(0)
+    r, w = os.pipe()
+    try:
+        os.write(w, b"8.8.8.8\n")
+        os.close(w)
+        os.dup2(r, 0)
+        with Lab("import sys; print('got', repr(sys.stdin.read()))") as lab:
+            lab.go("httpx")
+        assert seen[-1].strip() == "got ''", seen
+    finally:
+        os.dup2(keep, 0)
+        os.close(keep)
+        os.close(r)
+        runner.TOOLS["httpx"] = real
+
+
+def check_output_limit():
+    """A target decides how much a tool prints. It must not fill the memory or the disk."""
+    limit, runner.MAX_OUTPUT = runner.MAX_OUTPUT, 100_000
+    try:
+        for tool, script in (("httpx", "while True: print('x' * 1000)"), ("httpx", "print('x' * 200_000)"),
+                             ("masscan", "import sys; open(sys.argv[-1], 'w').write(' ' * 200_000)")):
+            with Lab(script) as lab:
+                began = time.monotonic()
+                assert "output" in refused(runner.ToolFailed, lab.go, tool, timeout=30)
+                assert time.monotonic() - began < 10
+    finally:
+        runner.MAX_OUTPUT = limit
+
+
+def check_odd_bytes_do_not_hide_results():
+    """One byte that is not UTF-8 in a page title once threw away the whole result."""
+    line = b'{"url": "http://10.0.0.5", "status_code": 200, "title": "caf\xe9"}'
+    with Lab(f"import sys; sys.stdout.buffer.write({line!r})") as lab:
+        assert lab.go("httpx")["count"] == 1
+    with Lab(f"import sys; open(sys.argv[-1], 'wb').write({b'[' + line + b']'!r})") as lab:
+        assert lab.go("gowitness")["count"] == 1
 
 
 if __name__ == "__main__":
