@@ -41,31 +41,24 @@ def correlate(services: list[dict]) -> list[dict]:
     return out
 
 
+def _store(conn, eid: int, vulns: list[dict], label: str) -> dict:
+    with conn.transaction():  # an import that fails halfway leaves nothing behind
+        for v in vulns:
+            db.add_vulnerability(conn, eid, v)
+        db.add_event(conn, eid, "INFO", f"{label} import: {len(vulns)} vulnerabilities")
+    return {"vulns_added": len(vulns)}
+
+
 def ingest_nessus(conn, eid: int, text: str) -> dict:
     """Import a Nessus .nessus scan into the vulnerabilities table."""
-    vulns = parsers.parse_nessus(text)
-    for v in vulns:
-        db.add_vulnerability(conn, eid, v)
-    conn.commit()
-    db.add_event(conn, eid, "INFO", f"Nessus import: {len(vulns)} vulnerabilities")
-    return {"vulns_added": len(vulns)}
+    return _store(conn, eid, parsers.parse_nessus(text), "Nessus")
 
 
 def ingest_trivy(conn, eid: int, text: str) -> dict:
     """Import a Trivy image/IaC scan into the vulnerabilities table."""
-    vulns = parsers.parse_trivy(text)
-    for v in vulns:
-        db.add_vulnerability(conn, eid, v)
-    conn.commit()
-    db.add_event(conn, eid, "INFO", f"Trivy import: {len(vulns)} vulnerabilities")
-    return {"vulns_added": len(vulns)}
+    return _store(conn, eid, parsers.parse_trivy(text), "Trivy")
 
 
 def ingest_grype(conn, eid: int, text: str) -> dict:
     """Import a grype image/SBOM scan into the vulnerabilities table."""
-    vulns = parsers.parse_grype(text)
-    for v in vulns:
-        db.add_vulnerability(conn, eid, v)
-    conn.commit()
-    db.add_event(conn, eid, "INFO", f"grype import: {len(vulns)} vulnerabilities")
-    return {"vulns_added": len(vulns)}
+    return _store(conn, eid, parsers.parse_grype(text), "grype")

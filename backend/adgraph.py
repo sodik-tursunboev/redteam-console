@@ -13,17 +13,17 @@ import parsers
 
 def ingest(conn, eid: int, json_text: str) -> dict:
     g = parsers.parse_sharphound(json_text)
-    for n in g["nodes"]:
-        db.upsert_graph_node(conn, eid, n)
-    for e in g["edges"]:
-        db.add_graph_edge(conn, eid, e["src"], e["dst"], e["etype"])
-    db.link_owned_from_creds(conn, eid)
-    _ad_findings(conn, eid, g)
-    conn.commit()
-    counts = db.get_graph_counts(conn, eid)
-    db.add_event(conn, eid, "INFO",
-                 f"AD ingest: {counts['nodes']} nodes, {counts['edges']} edges, "
-                 f"{counts['owned']} owned, {counts['high_value']} high-value")
+    with conn.transaction():
+        for n in g["nodes"]:
+            db.upsert_graph_node(conn, eid, n)
+        for e in g["edges"]:
+            db.add_graph_edge(conn, eid, e["src"], e["dst"], e["etype"])
+        db.link_owned_from_creds(conn, eid)
+        _ad_findings(conn, eid, g)
+        counts = db.get_graph_counts(conn, eid)
+        db.add_event(conn, eid, "INFO",
+                     f"AD ingest: {counts['nodes']} nodes, {counts['edges']} edges, "
+                     f"{counts['owned']} owned, {counts['high_value']} high-value")
     return counts
 
 
@@ -54,13 +54,13 @@ def _ad_findings(conn, eid: int, g: dict) -> None:
 def ingest_certipy(conn, eid: int, json_text: str) -> dict:
     """Ingest certipy ADCS findings: add ESC attack edges + critical findings."""
     g = parsers.parse_certipy(json_text)
-    for e in g["edges"]:
-        db.add_graph_edge(conn, eid, e["src"], e["dst"], e["etype"])
-    for f in g["findings"]:
-        db.add_finding(conn, eid, "certipy", f)
-    conn.commit()
-    db.add_event(conn, eid, "INFO",
-                 f"ADCS ingest: {len(g['edges'])} ESC edges, {len(g['findings'])} findings")
+    with conn.transaction():
+        for e in g["edges"]:
+            db.add_graph_edge(conn, eid, e["src"], e["dst"], e["etype"])
+        for f in g["findings"]:
+            db.add_finding(conn, eid, "certipy", f)
+        db.add_event(conn, eid, "INFO",
+                     f"ADCS ingest: {len(g['edges'])} ESC edges, {len(g['findings'])} findings")
     return {"edges_added": len(g["edges"]), "findings_added": len(g["findings"]),
             "graph": db.get_graph_counts(conn, eid)}
 

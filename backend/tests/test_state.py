@@ -1,5 +1,6 @@
 """Workspace store: audit chain under load, tampering, atomic imports, isolation.
 Run: python tests/test_state.py."""
+import json
 import os
 import subprocess
 import sys
@@ -9,7 +10,9 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(HERE)
 sys.path.insert(0, BACKEND)
+import adgraph  # noqa: E402
 import db  # noqa: E402
+import vulnmap  # noqa: E402
 
 
 def _new(scope=("10.0.0.0/8",), path=":memory:"):
@@ -52,6 +55,41 @@ def check_transaction():
     assert db.get_workspace(conn, eid)["loot"] == [] and not conn.in_transaction
     assert db.mark_persistence_removed(conn, eid, 999) is False
     assert not conn.in_transaction, "a request that changes nothing must not keep the file locked"
+
+
+def check_failed_import():
+    """An import that fails halfway leaves nothing, now or with the next write."""
+    conn, eid = _new()
+    trivy = {"Results": [{"Target": "img", "Vulnerabilities": [
+        {"VulnerabilityID": "CVE-1", "PkgName": "a", "Severity": "HIGH", "Title": "ok"},
+        {"VulnerabilityID": "CVE-2", "PkgName": "b", "Severity": "HIGH", "Title": "ok"}]}]}
+    certipy = {"Certificate Templates": [
+        {"Template Name": "T", "Enrollment Rights": ["ACME.TEST\\X"], "Vulnerabilities": {"ESC1": "ok"}},
+        {"Template Name": "U", "Enrollment Rights": ["ACME.TEST\\X"], "Vulnerabilities": {"ESC1": "ok"}}]}
+    real = db.add_finding, db.add_vulnerability
+
+    def second_fails(fn):
+        calls = []
+
+        def run(*a):
+            calls.append(1)
+            if len(calls) == 2:
+                raise ValueError("bad row")
+            return fn(*a)
+        return run
+
+    for ingest, export in ((vulnmap.ingest_trivy, trivy), (adgraph.ingest_certipy, certipy)):
+        db.add_finding, db.add_vulnerability = map(second_fails, real)
+        try:
+            ingest(conn, eid, json.dumps(export))
+            raise AssertionError("the import should have failed")
+        except ValueError:
+            pass
+        finally:
+            db.add_finding, db.add_vulnerability = real
+        db.add_event(conn, eid, "INFO", "something else")
+        ws = db.get_workspace(conn, eid)
+        assert ws["vulnerabilities"] == [] == ws["findings"] and db.get_graph_edges(conn, eid) == [], ws
 
 
 def check_tampering():
@@ -117,6 +155,7 @@ def check_old_files():
 if __name__ == "__main__":
     check_chain_race()
     check_transaction()
+    check_failed_import()
     check_tampering()
     check_old_files()
     print("test_state: all passed")
