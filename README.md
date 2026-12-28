@@ -121,7 +121,7 @@ tool is missing, the run fails and never stores demo data in its place.
 
 ### 90-second demo
 1. **New engagement** → scope `10.10.10.0/24`, `*.acme.test`, and an exclusion `!10.10.10.1`.
-2. **Recon →** run `nmap` on `10.10.10.5` → 2 hosts, 4 services.
+2. **Recon →** run `nmap` on `10.10.10.5` and accept the demo-data question → 2 hosts, 4 services. The page and the report now carry a demo-data banner.
 3. Run `nuclei` on `http://web.acme.test` and `netexec` on `10.10.10.5` → a critical finding and a validated admin credential.
 4. **Identity / AD →** *SharpHound*, then *ADCS* → the graph draws and attack paths appear (ACL, RBCD direct-DC takeover, DCSync, ESC1).
 5. **Intel →** the console ranks your next moves, scores host risk, and shows each owned principal's blast radius.
