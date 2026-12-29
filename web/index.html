@@ -495,13 +495,13 @@ async function select(id){
               <optgroup label="Web app"><option value="feroxbuster">feroxbuster</option>
                 <option value="wpscan">wpscan</option><option value="arjun">arjun (params)</option>
                 <option value="sqlmap">sqlmap ⚠ write</option><option value="dalfox">dalfox ⚠ write</option></optgroup>
-              <optgroup label="Foothold / AD"><option value="netexec">netexec (creds)</option>
+              <optgroup label="Foothold / AD"><option value="netexec">netexec ⚠ logins</option>
                 <option value="kerbrute">kerbrute ⚠ spray</option>
                 <option value="getuserspns">GetUserSPNs</option><option value="getnpusers">GetNPUsers</option></optgroup>
             </select>
             <input id="target" placeholder="one target (in scope): 10.10.10.5, 10.10.10.64/26 or http://web.acme.test" style="flex:1;min-width:220px">
             <label class="ck"><input type="checkbox" id="sample" checked onchange="syncMode()"> sample</label>
-            <label class="ck" title="required for a live write/active test"><input type="checkbox" id="approve"> approve write</label>
+            <label class="ck" title="needed for a live run of a tool marked ⚠: it can change data on the target or lock accounts. One tick, one run"><input type="checkbox" id="approve"> approve live</label>
             <button class="btn go" onclick="runTool()">${icon("run")} Run</button>
           </div>
           <div class="row mb"><input id="wordlist" placeholder="ffuf/content wordlist path — live runs only"></div>

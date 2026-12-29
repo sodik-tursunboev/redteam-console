@@ -99,7 +99,7 @@ def check_only_the_console_itself():
         assert engagements() == before
         assert json.loads(c.call("GET", "/api/engagements/1/persistence")[2])["outstanding"] == 1
 
-        # no other site may show the console in a frame and have the operator click "approve write"
+        # no other site may show the console in a frame and have the operator click "approve live"
         for path in ("/", "/api/engagements/1/report", "/web/index.html"):
             headers = {k.lower(): v for k, v in c.call("GET", path)[1].items()}
             assert headers.get("x-frame-options") == "DENY" and headers.get("x-content-type-options") == "nosniff", path

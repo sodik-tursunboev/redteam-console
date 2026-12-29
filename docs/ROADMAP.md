@@ -100,7 +100,7 @@ SharpHound / certipy. Nothing about the architecture changes as we add tools.
 
 | Tool | What it is | Style | Produces | Risk | Status |
 |---|---|---|---|---|---|
-| netexec | credential validation (SMB/WinRM/SSH/LDAP/MSSQL) | wrap | credentials | WRITE (no approval step yet) | ✅ |
+| netexec | credential validation (SMB/WinRM/SSH/LDAP/MSSQL) | wrap | credentials | WRITE (approval) | ✅ |
 | kerbrute | AD password spray | wrap | credentials | WRITE (approval) | ✅ |
 | impacket GetUserSPNs | Kerberoast (request tickets) | wrap | roastable findings | READ | ✅ |
 | impacket GetNPUsers | AS-REP roast | wrap | roastable findings | READ | ✅ |
@@ -181,7 +181,7 @@ generate payloads. It reads each tool's own API/log for situational awareness.
 - The console **orchestrates existing, authorized tools** and **records evidence**. It never writes exploits, implants, payloads, or detection-evasion code.
 - **Everything is scope-gated or import-only.** Live tools fail closed; ingest tools touch no target.
 - **No secrets at rest.** Credential objects store *which account works where*, never passwords or hashes. secretsdump/hashcat/Responder ingests record identities only.
-- **WRITE tools** (sqlmap, hydra, dalfox, spray) require explicit approval and run sample-first by default.
+- **WRITE tools** (sqlmap, dalfox, netexec, spray) require explicit approval and run sample-first by default.
 - **Persistence is a logbook**, not a planter: it documents operator actions so they get cleaned up and the report flags anything left behind.
 - Only ever point live tools at a lab you own or a system with written authorization.
 

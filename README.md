@@ -98,8 +98,8 @@ to analysis*:
 - **No secrets at rest.** Credential objects record *which account works where* —
   never a password or hash. secretsdump / Responder / hashcat imports store
   identities and counts only.
-- **Write tests are approval-gated.** sqlmap / dalfox / kerbrute spray run sample-first
-  and need an explicit approval for a live run.
+- **Write and login tests are approval-gated.** sqlmap / dalfox / netexec / kerbrute spray run
+  sample-first and need an explicit approval for each live run.
 - **Ingest touches nothing.** AD / cloud / post-ex imports parse operator-exported
   files, so they have no scope gate — and no target contact.
 - **Orchestrate, don't exploit.** No exploit, implant, payload or evasion code lives

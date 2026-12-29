@@ -131,7 +131,9 @@ TOOLS = {
     "arjun":   {"bin": "arjun", "argv": lambda c: ["arjun", "-u", c.target, "--disable-redirects", "-oJ", "/dev/stdout"],
                 "read": "stdout", "phase": "web", "parse": parsers.parse_arjun,
                 "sample": "arjun_sample.json", "kind": "endpoints"},
-    "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold",
+    # Real logins: each wrong password counts towards the account's lockout, and an admin login is
+    # logged as one. So a live run needs approval, like the spray below.
+    "netexec": {"bin": "nxc",    "read": "stdout", "needs_creds": True, "phase": "foothold", "risk": "WRITE",
                 "parse": parsers.parse_netexec,      "sample": "netexec_sample.txt", "kind": "creds"},
     # Wave F: credential / AD-depth. kerbrute spray is WRITE (lockout risk). Without --dc it would
     # ask DNS for a domain controller and spray that one, unchecked.
@@ -394,7 +396,10 @@ def run_tool(conn, eng: dict, tool: str, target: str,
     # be explicitly approved; sample mode replays saved output and is always allowed.
     if spec.get("risk") == "WRITE" and not use_sample and not approved:
         db.add_event(conn, eng["id"], "INFO", f"{tool} live run blocked — approval required")
-        raise NeedsApproval(f"{tool} is a write/active test; a live run needs approval (sample mode is allowed)")
+        why = ("logs in with every credential you give it, and wrong ones can lock accounts"
+               if tool in ("netexec", "kerbrute") else "can change data on the target")
+        raise NeedsApproval(f"{tool} {why}. A live run needs approval: tick 'approve live' for this run "
+                            "(sample mode needs none)")
 
     want_live = not use_sample
     if want_live and shutil.which(spec["bin"]) is None:

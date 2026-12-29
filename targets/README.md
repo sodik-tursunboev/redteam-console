@@ -32,7 +32,7 @@ Heavier labs have their own compose files — clone and run them alongside:
 2. Create an engagement; scope it to the lab, e.g. `127.0.0.1`, `localhost`, `*.localhost`.
 3. **Untick "sample"** and run tools against the lab hosts — e.g. `httpx` / `ffuf`
    / `nuclei` on `http://localhost:3000`, `nikto` on `localhost:8080`.
-4. For write/active tools (`sqlmap`, `dalfox`) tick **"approve write"** — they
+4. For the tools marked ⚠ (`sqlmap`, `dalfox`, `netexec`, `kerbrute`) tick **"approve live"** — they
    change target state, so the console gates them.
 5. Import the vulnapi's live spec: fetch `http://localhost:8000/openapi.json` and
    paste it into **Import OpenAPI** (or POST it to `/api/engagements/<id>/ingest`

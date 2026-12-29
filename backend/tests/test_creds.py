@@ -56,12 +56,15 @@ def check():
                    "a9b8c7d6e5f40312", "krb5tgs", "krb5asrep", "Summer2024", "Spring2026"):
         assert secret not in blob, f"secret leaked into storage: {secret}"
 
-    # kerbrute live spray needs approval (lockout risk)
-    try:
-        runner.run_tool(conn, eng, "kerbrute", "dc01.acme.test", use_sample=False)
-        raise AssertionError("kerbrute spray ran live without approval")
-    except runner.NeedsApproval:
-        pass
+    # live logins need approval (lockout risk): the spray, and the test of given credentials
+    for tool in ("kerbrute", "netexec"):
+        try:
+            runner.run_tool(conn, eng, tool, "dc01.acme.test", use_sample=False, creds="ann:hunter2")
+            raise AssertionError(f"{tool} ran live without approval")
+        except runner.NeedsApproval as exc:
+            assert "lock accounts" in str(exc) and "hunter2" not in str(exc)
+        last = db.get_timeline(conn, eid)[0]  # newest first
+        assert last["message"] == f"{tool} live run blocked — approval required", last
 
     # ATT&CK picks up the credential sources
     ids = {t["id"] for t in attack_map.observed(db.get_workspace(conn, eid), [], None)}
