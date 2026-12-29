@@ -35,6 +35,8 @@ class Lab:
                 super().__init__([sys.executable, "-c", lab.script, *argv[1:]], **kw)
 
         def run(argv, **kw):
+            if argv[0].lower().endswith("taskkill.exe"):  # how the runner stops a tool on Windows
+                return subprocess.run(argv, **kw)
             lab.argv = argv
             return subprocess.run([sys.executable, "-c", lab.script, *argv[1:]], **kw)
 
