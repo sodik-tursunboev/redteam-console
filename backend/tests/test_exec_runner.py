@@ -80,6 +80,12 @@ def check_stays_on_the_checked_host():
                            ("arjun", "--disable-redirects"), ("nuclei", "-dr")):
             lab.started(tool, "http://web.acme.test/")
             assert flag in lab.argv, (tool, lab.argv)
+        # nuclei has the target call its makers' public servers unless told not to
+        lab.started("nuclei", "http://web.acme.test/")
+        assert "-ni" in lab.argv, lab.argv
+        # a known CVE is matched by version, and nmap reports none without this
+        lab.started("nmap", "web.acme.test")
+        assert "-sV" in lab.argv, lab.argv
         # without --dc, kerbrute asks DNS which domain controller to spray
         lab.started("kerbrute", "acme.test")
         assert lab.argv[lab.argv.index("--dc") + 1] == "acme.test", lab.argv

@@ -31,14 +31,18 @@ import webimport
 SAMPLES = os.path.join(os.path.dirname(__file__), "samples")
 
 
+# -sV: without the version of a service no live scan could ever match a known CVE. The light form
+# found the same as the full one in a test, in 26 s and not 98 s on a port that never answers.
 def _nmap_argv(c):
-    return ["nmap", "-oX", "-", "-Pn", "-T4", c.target]
+    return ["nmap", "-oX", "-", "-Pn", "-T4", "-sV", "--version-light", c.target]
 
 
 # A target can answer with a redirect to a host that nobody checked. Most tools here only report it;
 # nuclei, whatweb, sqlmap and arjun follow it unless told otherwise, so they are told otherwise.
+# -ni: by default nuclei has the target call public servers of its makers, which then see the
+# client's address. The cost: bugs that only show in such a call are not found.
 def _nuclei_argv(c):
-    return ["nuclei", "-jsonl", "-silent", "-dr", "-u", c.target]
+    return ["nuclei", "-jsonl", "-silent", "-dr", "-ni", "-u", c.target]
 
 
 def _ffuf_argv(c):

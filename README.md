@@ -85,6 +85,8 @@ to analysis*:
 - **No login, this computer only.** The console refuses requests from other machines and from
   other websites. To use it from elsewhere, open an SSH tunnel.
 - **Redirects are not followed to another host**, except by gowitness, which is a browser.
+- **nuclei runs without its public callback servers** (`-ni`), so a client's address is not sent
+  to them. Bugs that only show in such a callback are therefore not found.
 - **One exception to the scope gate:** subfinder asks public sources only and never contacts
   the target, so its domain is not checked.
 - **What Verify shows.** Every event is hashed together with the one before it, so an event
